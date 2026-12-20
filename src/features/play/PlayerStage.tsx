@@ -4,6 +4,9 @@ import * as THREE from "three";
 import type { PerformanceMode, SkinModel } from "../../lib/types";
 import { createPlayer } from "./minecraft/player";
 
+/** Framing the wheel and the double click return to. */
+const BASE_DISTANCE = 4.8;
+
 interface PlayerStageProps {
   skinId: string;
   skinModel: SkinModel;
@@ -20,6 +23,8 @@ interface PlayerStageProps {
   reduceMotion?: boolean;
   showNameTag?: boolean;
   interactive?: boolean;
+  /** Start rotation in radians; `0` faces the camera straight on. */
+  initialYaw?: number;
   className?: string;
 }
 
@@ -43,16 +48,30 @@ export function PlayerStage({
   reduceMotion = false,
   showNameTag = true,
   interactive = true,
+  initialYaw = -0.32,
   className,
 }: PlayerStageProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const tagRef = useRef<HTMLDivElement>(null);
+  // Picking a cosmetic rebuilds the scene (the effect below depends on every
+  // cosmetic id). Keeping the turntable state outside the effect means the
+  // character stays where the user rotated it instead of snapping back to the
+  // front view on every pick.
+  const viewRef = useRef({ yaw: initialYaw, distance: BASE_DISTANCE });
+  const initialYawRef = useRef(initialYaw);
 
   useEffect(() => {
     const host = hostRef.current;
     const canvas = canvasRef.current;
     if (!host || !canvas) return;
+
+    // A caller that really changes the start rotation still gets a reset.
+    if (initialYawRef.current !== initialYaw) {
+      initialYawRef.current = initialYaw;
+      viewRef.current.yaw = initialYaw;
+      viewRef.current.distance = BASE_DISTANCE;
+    }
 
     const low = performance === "low";
     // `performance` is a prop name; use the global timer explicitly.
@@ -60,7 +79,12 @@ export function PlayerStage({
     let disposed = false;
     let frame = 0;
     let previous = nowMs();
-    let lastRender = 0;
+    // A window in the background shows nothing, but WebKitGTK keeps rendering
+    // it. Park the loop until the window comes back.
+    // Start awake: `hasFocus()` can still be false while the window opens, and a
+    // frozen figure must never be the first thing the user sees.
+    let awake = true;
+    let onScreen = true;
 
     const renderer = new THREE.WebGLRenderer({
       canvas,
@@ -75,7 +99,7 @@ export function PlayerStage({
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 40);
-    camera.position.set(0, 1.16, 4);
+    camera.position.set(0, 1.16, 4.8);
     camera.lookAt(0, 1.02, 0);
 
     scene.add(new THREE.HemisphereLight(0xdff1ff, 0x0a1018, 1.2));
@@ -115,11 +139,13 @@ export function PlayerStage({
     const target = { x: 0, y: 0 };
     // Mouse-wheel zoom: the camera slides along its view axis, so the character
     // shrinks or grows without moving out of frame.
-    const baseDistance = 4;
-    let distance = baseDistance;
+    // Default framing matches two wheel steps further out; the old 4.0 start
+    // cropped the figure at the top until the user scrolled.
+    const baseDistance = BASE_DISTANCE;
+    let distance = viewRef.current.distance;
     const projected = new THREE.Vector3();
     // Body rotation controlled by dragging horizontally (±180°).
-    let yaw = -0.32;
+    let yaw = viewRef.current.yaw;
     let dragging = false;
     let dragStartX = 0;
 
@@ -127,13 +153,21 @@ export function PlayerStage({
       const width = host.clientWidth;
       const height = host.clientHeight;
       if (!width || !height) return;
+      if (width === lastWidth && height === lastHeight) return;
+      lastWidth = width;
+      lastHeight = height;
       renderer.setSize(width, height, false);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
     };
+    // The window (and with it the stage) can still settle after the first
+    // frame; without this the camera kept the old aspect for a moment and the
+    // character looked too big until the observer fired.
+    let lastWidth = 0;
+    let lastHeight = 0;
 
     // Hats and crowns need a little more room above the head.
-    const tagHeight = headId === "none" ? 2.16 : 2.58;
+    const tagHeight = headId === "none" ? 2.08 : 2.34;
 
     const positionNameTag = () => {
       const tag = tagRef.current;
@@ -150,6 +184,11 @@ export function PlayerStage({
     };
 
     const paint = (time: number, delta: number) => {
+      // Frame-rate independent easing: a fixed per-frame factor looked jumpy on
+      // 144 Hz screens and laggy on slower ones.
+      const follow = 1 - Math.exp(-delta * 13);
+      pointer.x += (target.x - pointer.x) * follow;
+      pointer.y += (target.y - pointer.y) * follow;
       player.update(time, delta, pointer, yaw);
       renderer.render(scene, camera);
       positionNameTag();
@@ -176,6 +215,7 @@ export function PlayerStage({
       if (dragging) {
         yaw += (event.clientX - dragStartX) * 0.012;
         yaw = Math.max(-Math.PI, Math.min(Math.PI, yaw));
+        viewRef.current.yaw = yaw;
         dragStartX = event.clientX;
         // Exposed for debugging and for future UI (e.g. a cape turntable).
         host.dataset.yaw = yaw.toFixed(3);
@@ -208,6 +248,7 @@ export function PlayerStage({
       event.preventDefault();
       const step = event.deltaY > 0 ? 0.4 : -0.4;
       distance = Math.max(1.9, Math.min(8, distance + step));
+      viewRef.current.distance = distance;
       applyDistance();
       host.dataset.zoom = (baseDistance / distance).toFixed(2);
       if (reduceMotion) paint(0, 0.016);
@@ -217,7 +258,9 @@ export function PlayerStage({
     const onDoubleClick = () => {
       if (!interactive) return;
       distance = baseDistance;
-      yaw = -0.32;
+      yaw = initialYaw;
+      viewRef.current.distance = distance;
+      viewRef.current.yaw = yaw;
       applyDistance();
       host.dataset.zoom = "1.00";
       if (reduceMotion) paint(0, 0.016);
@@ -243,15 +286,34 @@ export function PlayerStage({
     const loop = (now: number) => {
       if (disposed) return;
       frame = window.requestAnimationFrame(loop);
-      if (document.hidden) return;
-      if (low && now - lastRender < 32) return;
-      lastRender = now;
+      if (document.hidden || !awake || !onScreen) return;
+      resize();
       const delta = Math.min(0.05, Math.max(0.001, (now - previous) / 1000));
       previous = now;
-      pointer.x += (target.x - pointer.x) * 0.07;
-      pointer.y += (target.y - pointer.y) * 0.07;
       paint(previous / 1000, delta);
     };
+
+    // Draw one frame when the window or the stage returns, so the easing does
+    // not jump after a pause.
+    const kick = () => {
+      previous = nowMs();
+      paint(previous / 1000, 0.016);
+    };
+    const onWindowState = () => {
+      awake = document.hasFocus();
+      if (awake) kick();
+    };
+    window.addEventListener("focus", onWindowState);
+    window.addEventListener("blur", onWindowState);
+
+    const visibleObserver = new IntersectionObserver(
+      (entries) => {
+        onScreen = entries.some((entry) => entry.isIntersecting);
+        if (onScreen) kick();
+      },
+      { threshold: 0 },
+    );
+    visibleObserver.observe(host);
 
     if (reduceMotion) {
       paint(0, 0.016);
@@ -263,6 +325,9 @@ export function PlayerStage({
       disposed = true;
       window.cancelAnimationFrame(frame);
       observer.disconnect();
+      visibleObserver.disconnect();
+      window.removeEventListener("focus", onWindowState);
+      window.removeEventListener("blur", onWindowState);
       host.removeEventListener("pointerdown", onPointerDown);
       host.removeEventListener("pointermove", onPointerMove);
       host.removeEventListener("pointerup", endDrag);
@@ -288,6 +353,7 @@ export function PlayerStage({
     reduceMotion,
     showNameTag,
     interactive,
+    initialYaw,
   ]);
 
   return (

@@ -5,6 +5,7 @@ import {
   Settings,
   Shirt,
   Users,
+  Wrench,
   type LucideIcon,
 } from "lucide-react";
 
@@ -23,10 +24,18 @@ const NAV: NavEntry[] = [
   { id: "play", label: "Spielen", icon: Gamepad2, hint: "Start & Favoriten" },
   { id: "friends", label: "Freunde", icon: Users, hint: "Freunde & Chat" },
   { id: "instances", label: "Instanzen", icon: Layers, hint: "Versionen & Mod-Profile" },
+  { id: "workshop", label: "Werkstatt", icon: Wrench, hint: "Spielzeit, Speicher & Log" },
   { id: "news", label: "News", icon: Newspaper, hint: "Patches & Updates" },
   { id: "skins", label: "Skins", icon: Shirt, hint: "Capes & Kosmetik" },
-  { id: "settings", label: "Settings", icon: Settings, hint: "Launcher & Java" },
 ];
+
+/** Pinned to the bottom-left corner instead of the page row. */
+const SETTINGS_ENTRY: NavEntry = {
+  id: "settings",
+  label: "Settings",
+  icon: Settings,
+  hint: "Launcher & Java",
+};
 
 interface SidebarProps {
   page: PageId;
@@ -63,6 +72,22 @@ export function Sidebar({ page, onNavigate }: SidebarProps) {
             </button>
           );
         })}
+      </div>
+      <div className="sidebar__foot">
+        <button
+          type="button"
+          className={["nav-item", page === "settings" ? "nav-item--active" : ""]
+            .filter(Boolean)
+            .join(" ")}
+          onClick={() => onNavigate("settings")}
+          aria-current={page === "settings" ? "page" : undefined}
+          title={SETTINGS_ENTRY.hint}
+        >
+          <span className="nav-item__icon">
+            <Settings size={19} strokeWidth={1.9} />
+          </span>
+          <span className="nav-item__label">{SETTINGS_ENTRY.label}</span>
+        </button>
       </div>
     </nav>
   );

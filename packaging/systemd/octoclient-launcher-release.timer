@@ -1,0 +1,13 @@
+[Unit]
+Description=OctoClient: Launcher-Build regelmäßig prüfen und veröffentlichen
+
+[Timer]
+# Kurz nach dem Anmelden und danach alle 5 Minuten: wartet, bis eine neue
+# Version in tauri.conf.json steht und alle vier Pakete gebaut sind.
+OnActiveSec=2min
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=octoclient-launcher-release.service
+
+[Install]
+WantedBy=timers.target

@@ -296,6 +296,11 @@ def _auth(header) -> sqlite3.Row | None:
     return player
 
 
+def auth(header):
+    """Public wrapper: player behind X-Octo-Player / X-Octo-Secret, or None."""
+    return _auth(header)
+
+
 def _touch(uuid: str) -> None:
     with DB_LOCK, _connect() as db:
         db.execute("UPDATE players SET seen = ? WHERE uuid = ?", (_now(), uuid))
@@ -655,13 +660,24 @@ def _thread(player, query: dict) -> tuple[int, dict]:
         return 400, {"error": "cannot open your own chat"}
     since = int((query.get("since") or ["0"])[0] or 0)
     limit = min(MAX_LIMIT, max(1, int((query.get("limit") or [DEFAULT_LIMIT])[0] or DEFAULT_LIMIT)))
+    pair = "(sender = ? AND recipient = ?) OR (sender = ? AND recipient = ?)"
+    pair_params = (player["uuid"], other, other, player["uuid"])
     with DB_LOCK, _connect() as db:
-        rows = db.execute(
-            "SELECT id, sender, body, sent, edited, kind FROM messages WHERE id > ? AND "
-            "((sender = ? AND recipient = ?) OR (sender = ? AND recipient = ?)) "
-            "ORDER BY id LIMIT ?",
-            (since, player["uuid"], other, other, player["uuid"], limit),
-        ).fetchall()
+        if since > 0:
+            rows = db.execute(
+                "SELECT id, sender, body, sent, edited, kind FROM messages "
+                f"WHERE id > ? AND ({pair}) ORDER BY id LIMIT ?",
+                (since, *pair_params, limit),
+            ).fetchall()
+        else:
+            # Ohne `since` ist der letzte Stand gefragt: erst die neuesten holen,
+            # dann aufsteigend drehen. Sonst bleibt das 50er-Fenster auf den
+            # aeltesten Nachrichten stehen und neue kommen nie beim Client an.
+            rows = db.execute(
+                "SELECT id, sender, body, sent, edited, kind FROM messages "
+                f"WHERE {pair} ORDER BY id DESC LIMIT ?",
+                (*pair_params, limit),
+            ).fetchall()[::-1]
         db.execute(
             "UPDATE messages SET read = 1 WHERE recipient = ? AND sender = ? AND id <= ?",
             (player["uuid"], other, rows[-1]["id"] if rows else since),
@@ -973,12 +989,21 @@ def _group_thread(player, query: dict) -> tuple[int, dict]:
     with DB_LOCK, _connect() as db:
         if not _group_member(db, group_id, player["uuid"]):
             return 403, {"error": "not a member"}
-        rows = db.execute(
+        fields = (
             "SELECT m.id, m.sender, p.name, m.body, m.kind, m.sent, m.edited "
             "FROM group_messages m LEFT JOIN players p ON p.uuid = m.sender "
-            "WHERE m.group_id = ? AND m.id > ? ORDER BY m.id LIMIT ?",
-            (group_id, since, limit),
-        ).fetchall()
+        )
+        if since > 0:
+            rows = db.execute(
+                f"{fields} WHERE m.group_id = ? AND m.id > ? ORDER BY m.id LIMIT ?",
+                (group_id, since, limit),
+            ).fetchall()
+        else:
+            # Wie bei _thread: ohne `since` die neuesten Nachrichten zeigen.
+            rows = db.execute(
+                f"{fields} WHERE m.group_id = ? ORDER BY m.id DESC LIMIT ?",
+                (group_id, limit),
+            ).fetchall()[::-1]
         last_id = rows[-1]["id"] if rows else since
         db.execute(
             "INSERT INTO group_read (group_id, uuid, last_id) VALUES (?, ?, ?) "

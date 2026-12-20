@@ -17,6 +17,16 @@ use crate::friends::{FriendsDb, Identity};
 use crate::friends_api as api;
 use crate::state::AppState;
 
+/// Short line shown under the player's name (e.g. "startet Minecraft").
+///
+/// It has to be republished with every presence heartbeat, otherwise the next
+/// overview call would clear it on the server.
+static PRESENCE_DETAIL: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn presence_slot() -> &'static Mutex<Option<String>> {
+    PRESENCE_DETAIL.get_or_init(|| Mutex::new(None))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FriendView {
@@ -54,6 +64,8 @@ pub struct ChatMessage {
     pub body: String,
     /// `text`, `image` or `gif`; media bodies are data URLs.
     pub kind: String,
+    /// Absolute URL of an uploaded image/GIF; `None` for text and old inline media.
+    pub media_url: Option<String>,
     pub sent_at: String,
     /// The text was changed after sending.
     pub edited: bool,
@@ -145,6 +157,24 @@ fn message_body(raw: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
+/// Splits `data:image/png;base64,…` into the server's kind and the raw bytes.
+///
+/// The launcher still builds data URLs for uploads, GIFs included; the server
+/// wants bytes, so the JSON is never inflated by a third.
+fn split_data_url(text: &str) -> Option<(String, Vec<u8>)> {
+    use base64::Engine as _;
+    let (header, payload) = text.trim().split_once(',')?;
+    if !header.starts_with("data:image/") || !header.ends_with(";base64") {
+        return None;
+    }
+    let mime = header.trim_start_matches("data:").trim_end_matches(";base64");
+    let kind = if mime.ends_with("gif") { "gif" } else { "image" };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.trim())
+        .ok()?;
+    Some((kind.to_string(), bytes))
+}
+
 /// Secrets the server already accepted during this run: the check that heals
 /// stale credentials costs one request per session instead of one per call.
 fn verified() -> &'static Mutex<HashSet<String>> {
@@ -161,7 +191,7 @@ fn verify_key(server: &str, uuid: &str, secret: &str) -> String {
 /// Registering is idempotent: a valid stored secret comes back unchanged, while a
 /// stale one — server reset, restored Windows profile, deleted data — is replaced,
 /// so two launchers reconnect without anyone cleaning up by hand.
-async fn identity(state: &AppState) -> Result<Identity> {
+pub(crate) async fn identity(state: &AppState) -> Result<Identity> {
     let account = state
         .auth
         .snapshot()
@@ -178,7 +208,16 @@ async fn identity(state: &AppState) -> Result<Identity> {
     let server = api::base_url();
     let db = FriendsDb::new(&state.paths.data_dir);
 
-    let existing = db.identity(&uuid, &server);
+    // When the friends server moves (PythonAnywhere -> Cloudflare) the stored
+    // identity belongs to another base URL. Carry its secret over: the migrated
+    // database then recognises the player instead of wiping their chats through
+    // the `reclaim` fallback.
+    let existing = db.identity(&uuid, &server).or_else(|| {
+        db.any_identity(&uuid).map(|entry| Identity {
+            server: server.clone(),
+            ..entry
+        })
+    });
     if let Some(identity) = existing.as_ref() {
         let known = verified()
             .lock()
@@ -381,7 +420,7 @@ fn parse_group(value: &Value) -> Option<GroupView> {
     })
 }
 
-fn parse_messages(payload: &Value) -> FriendsThread {
+fn parse_messages(payload: &Value, base: &str) -> FriendsThread {
     let items = payload
         .get("messages")
         .or_else(|| payload.get("items"))
@@ -413,6 +452,11 @@ fn parse_messages(payload: &Value) -> FriendsThread {
                 .and_then(Value::as_str)
                 .unwrap_or("text")
                 .to_string(),
+            media_url: item
+                .get("media")
+                .and_then(Value::as_str)
+                .filter(|media| !media.is_empty())
+                .map(|media| format!("{base}/v1/friends/media/{media}")),
             sent_at: item
                 .get("sentAt")
                 .or_else(|| item.get("sent_at"))
@@ -445,13 +489,14 @@ pub async fn friends_overview(state: State<'_, AppState>) -> Result<FriendsSnaps
     } else {
         identity.presence.as_str()
     };
+    let detail = presence_slot().lock().ok().and_then(|slot| slot.clone());
     let _ = api::presence(
         &state.http,
         &identity.server,
         &identity.uuid,
         &identity.secret,
         presence,
-        None,
+        detail.as_deref(),
     )
     .await;
     let payload = api::overview(
@@ -519,8 +564,35 @@ pub async fn friends_send(
 ) -> Result<()> {
     let other = api::dashed_uuid(&uuid)
         .ok_or_else(|| LauncherError::Invalid("Ungültige Spieler-UUID.".into()))?;
-    let text = message_body(&body)?;
     let identity = identity(&state).await?;
+    if let Some((kind, bytes)) = split_data_url(&body) {
+        if bytes.len() > 5_000_000 {
+            return Err(LauncherError::Invalid(
+                "Das Bild oder GIF ist zu groß (maximal 4 MB).".into(),
+            ));
+        }
+        let media = api::upload_media(
+            &state.http,
+            &identity.server,
+            &identity.uuid,
+            &identity.secret,
+            bytes,
+            &kind,
+        )
+        .await?;
+        return api::send_message(
+            &state.http,
+            &identity.server,
+            &identity.uuid,
+            &identity.secret,
+            &other,
+            "",
+            Some(&media),
+            &kind,
+        )
+        .await;
+    }
+    let text = message_body(&body)?;
     api::send_message(
         &state.http,
         &identity.server,
@@ -528,6 +600,8 @@ pub async fn friends_send(
         &identity.secret,
         &other,
         &text,
+        None,
+        "text",
     )
     .await
 }
@@ -597,6 +671,10 @@ pub async fn friends_set_status(state: State<'_, AppState>, status: String) -> R
     };
     let identity = identity(&state).await?;
     FriendsDb::new(&state.paths.data_dir).set_presence(&identity.uuid, &identity.server, presence)?;
+    // A manual status change also drops the temporary "startet Minecraft" line.
+    if let Ok(mut slot) = presence_slot().lock() {
+        *slot = None;
+    }
     api::presence(
         &state.http,
         &identity.server,
@@ -604,6 +682,35 @@ pub async fn friends_set_status(state: State<'_, AppState>, status: String) -> R
         &identity.secret,
         presence,
         None,
+    )
+    .await
+}
+
+/// Publishes a short line under the player's name; `None` clears it.
+#[tauri::command]
+pub async fn friends_set_detail(
+    state: State<'_, AppState>,
+    detail: Option<String>,
+) -> Result<()> {
+    let identity = identity(&state).await?;
+    let presence = if identity.presence.is_empty() {
+        "online"
+    } else {
+        identity.presence.as_str()
+    };
+    let text = detail
+        .map(|value| value.chars().take(100).collect::<String>())
+        .filter(|value| !value.trim().is_empty());
+    if let Ok(mut slot) = presence_slot().lock() {
+        *slot = text.clone();
+    }
+    api::presence(
+        &state.http,
+        &identity.server,
+        &identity.uuid,
+        &identity.secret,
+        presence,
+        text.as_deref(),
     )
     .await
 }
@@ -627,7 +734,7 @@ pub async fn friends_messages(
         since.unwrap_or(0).max(0),
     )
     .await?;
-    Ok(parse_messages(&payload))
+    Ok(parse_messages(&payload, &identity.server))
 }
 
 // --- Group chats -------------------------------------------------------
@@ -698,6 +805,112 @@ pub async fn friends_group_leave(state: State<'_, AppState>, id: i64) -> Result<
     .await
 }
 
+/// Adds a friend to a group; used by the party panel's plus buttons.
+#[tauri::command]
+pub async fn friends_group_add(
+    state: State<'_, AppState>,
+    id: i64,
+    member: String,
+) -> Result<()> {
+    let identity = identity(&state).await?;
+    let uuid = api::dashed_uuid(&member)
+        .ok_or_else(|| LauncherError::Invalid("Diesen Spieler gibt es nicht.".into()))?;
+    api::group_add(
+        &state.http,
+        &identity.server,
+        &identity.uuid,
+        &identity.secret,
+        id,
+        &uuid,
+    )
+    .await
+}
+
+/// Cosmetic loadouts the game published for these players.
+///
+/// Missing entries simply mean "no cosmetics", so the party cards still render
+/// when a member never launched the mod.
+#[tauri::command]
+pub async fn friends_loadouts(
+    state: State<'_, AppState>,
+    uuids: Vec<String>,
+) -> Result<HashMap<String, String>> {
+    let base = api::base_url();
+    let payload = api::loadouts(&state.http, &base, &uuids).await?;
+    let mut result = HashMap::new();
+    if let Some(map) = payload.get("loadouts").and_then(Value::as_object) {
+        for (uuid, value) in map {
+            if let Some(text) = value.as_str() {
+                result.insert(uuid.to_ascii_lowercase(), text.to_string());
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// A skin another launcher published, exactly as that launcher draws it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedSkin {
+    pub skin: String,
+    pub model: String,
+}
+
+/// Publishes (or with `None` clears) the skin the party should draw.
+#[tauri::command]
+pub async fn friends_publish_skin(
+    state: State<'_, AppState>,
+    skin: Option<String>,
+    model: String,
+) -> Result<()> {
+    let identity = identity(&state).await?;
+    let text = skin
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if let Some(value) = text.as_deref() {
+        if !value.starts_with("data:image/png;base64,") || value.len() > 1_500_000 {
+            return Err(LauncherError::Invalid("Ungültiger Skin.".into()));
+        }
+    }
+    let arm = if model == "slim" { "slim" } else { "classic" };
+    api::publish_skin(
+        &state.http,
+        &api::base_url(),
+        &identity.uuid,
+        &identity.secret,
+        text.as_deref(),
+        arm,
+    )
+    .await
+}
+
+/// Skins published by other launchers (party stage).
+#[tauri::command]
+pub async fn friends_skins(
+    state: State<'_, AppState>,
+    uuids: Vec<String>,
+) -> Result<HashMap<String, PublishedSkin>> {
+    let base = api::base_url();
+    let payload = api::skins(&state.http, &base, &uuids).await?;
+    let mut result = HashMap::new();
+    if let Some(map) = payload.get("skins").and_then(Value::as_object) {
+        for (uuid, value) in map {
+            let Some(skin) = value.get("skin").and_then(Value::as_str) else {
+                continue;
+            };
+            let model = value.get("model").and_then(Value::as_str).unwrap_or("classic");
+            result.insert(
+                uuid.to_ascii_lowercase(),
+                PublishedSkin {
+                    skin: skin.to_string(),
+                    model: if model == "slim" { "slim" } else { "classic" }.to_string(),
+                },
+            );
+        }
+    }
+    Ok(result)
+}
+
 /// One group conversation; `since` is the last message id already shown.
 #[tauri::command]
 pub async fn friends_group_messages(
@@ -715,7 +928,7 @@ pub async fn friends_group_messages(
         since.unwrap_or(0).max(0),
     )
     .await?;
-    let messages = parse_messages(&payload).messages;
+    let messages = parse_messages(&payload, &identity.server).messages;
     let last = payload
         .get("last")
         .and_then(Value::as_i64)
@@ -744,8 +957,35 @@ pub async fn friends_group_send(
     id: i64,
     body: String,
 ) -> Result<()> {
-    let text = message_body(&body)?;
     let identity = identity(&state).await?;
+    if let Some((kind, bytes)) = split_data_url(&body) {
+        if bytes.len() > 5_000_000 {
+            return Err(LauncherError::Invalid(
+                "Das Bild oder GIF ist zu groß (maximal 4 MB).".into(),
+            ));
+        }
+        let media = api::upload_media(
+            &state.http,
+            &identity.server,
+            &identity.uuid,
+            &identity.secret,
+            bytes,
+            &kind,
+        )
+        .await?;
+        return api::group_send(
+            &state.http,
+            &identity.server,
+            &identity.uuid,
+            &identity.secret,
+            id,
+            "",
+            Some(&media),
+            &kind,
+        )
+        .await;
+    }
+    let text = message_body(&body)?;
     api::group_send(
         &state.http,
         &identity.server,
@@ -753,6 +993,8 @@ pub async fn friends_group_send(
         &identity.secret,
         id,
         &text,
+        None,
+        "text",
     )
     .await
 }

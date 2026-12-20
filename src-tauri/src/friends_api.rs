@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::error::{LauncherError, Result};
 
 /// Works out of the box — no URL has to be typed anywhere.
-pub const DEFAULT_BASE_URL: &str = "https://octoclient.pythonanywhere.com";
+pub const DEFAULT_BASE_URL: &str = "https://octoclient-api.octofiles.workers.dev";
 const REQUEST_TIMEOUT_SECS: u64 = 15;
 
 /// Server base URL without a trailing slash.
@@ -185,6 +185,83 @@ pub async fn register(
         })
 }
 
+/// Publishes the equipped cosmetics in the format the game uses.
+///
+/// This is the same record the mod writes and every launcher reads back through
+/// `/v1/loadouts`, so the party stage shows the cosmetics a player picked in
+/// their launcher even before Minecraft is started.
+pub async fn publish_loadout(
+    http: &reqwest::Client,
+    base: &str,
+    uuid: &str,
+    name: &str,
+    secret: &str,
+    loadout: &str,
+) -> Result<()> {
+    call(
+        http,
+        base,
+        Method::POST,
+        "/v1/loadouts",
+        Some((uuid, secret)),
+        Some(json!({ "uuid": uuid, "name": name, "loadout": loadout })),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Publishes the exact skin the launcher shows (PNG data URL) so other
+/// launchers draw it without waiting for Mojang's texture cache.
+///
+/// An empty string clears the entry and falls back to the account skin.
+pub async fn publish_skin(
+    http: &reqwest::Client,
+    base: &str,
+    uuid: &str,
+    secret: &str,
+    skin: Option<&str>,
+    model: &str,
+) -> Result<()> {
+    call(
+        http,
+        base,
+        Method::POST,
+        "/v1/skins",
+        Some((uuid, secret)),
+        Some(json!({ "uuid": uuid, "skin": skin.unwrap_or(""), "model": model })),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Published skins for up to 32 players, keyed by UUID.
+pub async fn skins(
+    http: &reqwest::Client,
+    base: &str,
+    uuids: &[String],
+) -> Result<Value> {
+    let mut query = String::new();
+    for id in uuids.iter().take(32) {
+        let Some(uuid) = dashed_uuid(id) else {
+            continue;
+        };
+        if !query.is_empty() {
+            query.push('&');
+        }
+        query.push_str("uuid=");
+        query.push_str(&uuid);
+    }
+    call(
+        http,
+        base,
+        Method::GET,
+        &format!("/v1/skins?{query}"),
+        None,
+        None,
+    )
+    .await
+}
+
 pub async fn presence(
     http: &reqwest::Client,
     base: &str,
@@ -282,17 +359,58 @@ pub async fn send_message(
     secret: &str,
     to: &str,
     text: &str,
+    media: Option<&str>,
+    kind: &str,
 ) -> Result<()> {
+    let mut body = json!({ "to": to, "body": text, "kind": kind });
+    if let Some(media) = media {
+        body["media"] = json!(media);
+    }
     call(
         http,
         base,
         Method::POST,
         "/v1/friends/messages",
         Some((uuid, secret)),
-        Some(json!({ "to": to, "body": text })),
+        Some(body),
     )
     .await
     .map(|_| ())
+}
+
+/// Uploads an image or GIF as raw bytes and returns the id the chat refers to.
+///
+/// Base64 in JSON would cost CPU on the server and inflate the payload by a
+/// third; the Cloudflare worker stores the bytes as they arrive.
+pub async fn upload_media(
+    http: &reqwest::Client,
+    base: &str,
+    uuid: &str,
+    secret: &str,
+    bytes: Vec<u8>,
+    kind: &str,
+) -> Result<String> {
+    let mime = if kind == "gif" { "image/gif" } else { "image/png" };
+    let response = http
+        .request(Method::POST, format!("{base}/v1/friends/media"))
+        .timeout(std::time::Duration::from_secs(60))
+        .header("X-Octo-Player", uuid)
+        .header("X-Octo-Secret", secret)
+        .header("Content-Type", mime)
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|error| LauncherError::Message(format!("Bild-Upload fehlgeschlagen: {error}")))?;
+    let status = response.status().as_u16();
+    let payload: Value = response.json().await.unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        return Err(friendly(status, &payload));
+    }
+    payload
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| LauncherError::Message("Der Server hat keine Bild-ID zurückgegeben.".into()))
 }
 
 /// Tells the server the player is writing to `to`.
@@ -475,17 +593,57 @@ pub async fn group_send(
     secret: &str,
     group: i64,
     text: &str,
+    media: Option<&str>,
+    kind: &str,
 ) -> Result<()> {
+    let mut body = json!({ "group": group, "body": text, "kind": kind });
+    if let Some(media) = media {
+        body["media"] = json!(media);
+    }
     call(
         http,
         base,
         Method::POST,
         "/v1/friends/groups/messages",
         Some((uuid, secret)),
-        Some(json!({ "group": group, "body": text })),
+        Some(body),
     )
     .await
     .map(|_| ())
+}
+
+/// Remote cosmetic loadouts for up to 32 players (party cards).
+///
+/// The game publishes these under `/v1/loadouts`; the launcher only reads them,
+/// so nobody needs to be online in Minecraft for the party to show cosmetics.
+pub async fn loadouts(
+    http: &reqwest::Client,
+    base: &str,
+    uuids: &[String],
+) -> Result<Value> {
+    let mut query = String::new();
+    for id in uuids.iter().take(32) {
+        let Some(uuid) = dashed_uuid(id) else {
+            continue;
+        };
+        if !query.is_empty() {
+            query.push('&');
+        }
+        query.push_str("uuid=");
+        query.push_str(&uuid);
+    }
+    if query.is_empty() {
+        return Ok(json!({ "loadouts": {} }));
+    }
+    call(
+        http,
+        base,
+        Method::GET,
+        &format!("/v1/loadouts?{query}"),
+        None,
+        None,
+    )
+    .await
 }
 
 pub async fn group_messages(

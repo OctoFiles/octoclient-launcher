@@ -861,6 +861,42 @@ input[type="color"]::-webkit-color-swatch {
   color: var(--text);
 }
 
+/* A message toast is a button: it shows the text and opens the chat. */
+.toast__open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.toast__open .toast__text {
+  flex: none;
+  color: var(--text);
+  transition: color 0.15s ease;
+}
+
+.toast__open:hover .toast__text {
+  color: var(--accent);
+}
+
+.toast__reply {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: color-mix(in srgb, var(--accent) 78%, var(--muted));
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+
 .toast__close {
   width: 20px;
   height: 20px;
@@ -874,4 +910,92 @@ input[type="color"]::-webkit-color-swatch {
 .toast__close:hover {
   color: var(--text);
   background: rgba(255, 255, 255, 0.07);
+}
+
+/* --- Party launch prompt ------------------------------------------------ */
+.launch-prompt {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  max-width: min(560px, calc(100vw - 36px));
+  padding: 9px 10px 9px 13px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  background: rgba(8, 13, 20, 0.96);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 24px 60px -26px #000,
+    0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
+  animation: launch-prompt-in 0.22s ease both;
+}
+
+.launch-prompt__icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-sm);
+  color: var(--accent-contrast);
+  background: color-mix(in srgb, var(--accent) 82%, white);
+}
+
+.launch-prompt__text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.launch-prompt__text strong {
+  font-weight: 650;
+}
+
+.launch-prompt__accept {
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+
+.launch-prompt__accept:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.launch-prompt__close {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-xs);
+  color: var(--muted-dim);
+}
+
+.launch-prompt__close:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+@keyframes launch-prompt-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }

@@ -27,3 +27,13 @@ __pycache__/
 # --- OS ---
 Thumbs.db
 desktop.ini
+
+# --- Geheimnisse (nie ins Repo) ---
+.dev.vars
+*.key
+
+# --- Lokale Builds, Backups und Sync-Konflikte ---
+backups/
+installer/
+.wrangler/
+*sync-conflict*

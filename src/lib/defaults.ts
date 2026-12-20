@@ -20,6 +20,8 @@ export function createDefaultConfig(): LauncherConfig {
       shieldId: "none",
       cosmeticSelection: [],
       customSkinDataUrl: null,
+      useAccountSkin: true,
+      playerScale: 1,
       customSkins: [],
     },
     instances: [
@@ -28,6 +30,7 @@ export function createDefaultConfig(): LauncherConfig {
         name: "Vanilla 1.21.10",
         version: "1.21.10",
         modProfile: "vanilla",
+        loaderVersion: null,
         favorite: true,
         directory: null,
       },
@@ -41,11 +44,12 @@ export function createDefaultConfig(): LauncherConfig {
       showConsole: false,
       autoUpdate: true,
     },
-    discord: { enabled: true, showServer: true, appId: null },
+    discord: { enabled: true, showServer: true, appId: "1579957954944311360" },
     appearance: {
       performance: "balanced",
       reduceMotion: false,
       showParticles: true,
+      sounds: true,
       accent: "#6ee7f9",
       cornerRadius: 16,
       backgroundColor: "#070d18",
@@ -60,6 +64,17 @@ export function createDefaultConfig(): LauncherConfig {
     integrations: {
       msClientId: null,
       newsFeedUrl: null,
+      curseforgeApiKey: null,
+    },
+    playWidgets: [],
+    playWidgetStyle: {
+      accent: "#6ee7f9",
+      background: "#0b1523",
+      opacity: 88,
+      textColor: "#f3f8ff",
+      fontFamily: "standard",
+      fontSize: 12,
+      cornerRadius: 14,
     },
   };
 }

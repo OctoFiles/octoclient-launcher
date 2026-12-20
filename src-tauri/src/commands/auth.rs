@@ -43,6 +43,13 @@ pub async fn auth_begin_login(
     state: State<'_, AppState>,
     client_id: Option<String>,
 ) -> Result<PendingLogin> {
+    // A new attempt must not inherit the Microsoft session of the previous
+    // popup, otherwise Microsoft continues with the account signed in there and
+    // a second account could never be added.
+    if let Some(window) = app.get_webview_window("auth-popup") {
+        let _ = window.close();
+    }
+
     let client_id = resolve_client_id(&state.config(), client_id);
     let pending = state.auth.begin(client_id).await?;
     emit(&state.auth, &app);
@@ -137,6 +144,11 @@ pub fn auth_remove(app: AppHandle, state: State<'_, AppState>, uuid: String) -> 
 
 /// Opens the Microsoft verification page in a popup window inside the launcher.
 ///
+/// The window runs in incognito mode, so it starts without any stored Microsoft
+/// session and always asks for the account. Otherwise the page would continue
+/// with the account of a previous login and a second account could never be
+/// added.
+///
 /// Must stay `async`: on Windows `WebviewWindowBuilder::build` deadlocks when it
 /// runs inside a synchronous command, which is exactly what left the popup white
 /// before (see tauri-apps/tauri#13092).
@@ -165,12 +177,99 @@ pub async fn open_auth_popup(app: AppHandle, url: String) -> Result<()> {
 
     WebviewWindowBuilder::new(&app, "auth-popup", WebviewUrl::External(parsed))
         .title("Microsoft-Anmeldung · OctoClient")
+        .incognito(true)
         .inner_size(540.0, 780.0)
         .center()
         .focused(true)
         .build()
         .map_err(|error| LauncherError::Message(error.to_string()))?;
     Ok(())
+}
+
+/// Opens the verification page in a private browser window (Edge InPrivate).
+///
+/// A normal browser is signed in with the main account, so `microsoft.com/link`
+/// jumps straight to that account and its passkey. A private window carries no
+/// session at all, so any Microsoft account can be entered.
+#[tauri::command]
+pub fn open_auth_private(url: String) -> Result<()> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") {
+        return Err(LauncherError::Invalid(
+            "Nur HTTPS-Adressen sind für die Anmeldung erlaubt.".into(),
+        ));
+    }
+    if spawn_inprivate_browser(trimmed) {
+        return Ok(());
+    }
+    Err(LauncherError::Message(
+        "Kein privates Browserfenster gefunden. Öffne den Link stattdessen von Hand in einem privaten Fenster."
+            .into(),
+    ))
+}
+
+/// Starts Edge in InPrivate mode. Returns `false` when no Edge binary was found.
+#[cfg(windows)]
+fn spawn_inprivate_browser(url: &str) -> bool {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for variable in ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"] {
+        if let Ok(base) = std::env::var(variable) {
+            candidates.push(PathBuf::from(base).join("Microsoft/Edge/Application/msedge.exe"));
+        }
+    }
+    candidates.push(PathBuf::from("msedge.exe"));
+
+    candidates.iter().any(|exe| {
+        Command::new(exe)
+            .arg("--inprivate")
+            .arg(url)
+            .spawn()
+            .is_ok()
+    })
+}
+
+/// Starts a private browser window on Linux. Every Chromium derivative takes
+/// `--incognito`, Firefox takes `--private-window`; the first binary that is
+/// installed wins. Flatpak installs are covered by the shell wrappers that
+/// put those names on `PATH`.
+#[cfg(target_os = "linux")]
+fn spawn_inprivate_browser(url: &str) -> bool {
+    use std::process::Command;
+
+    const CHROMIUM_BROWSERS: [&str; 7] = [
+        "google-chrome-stable",
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+        "brave-browser",
+        "microsoft-edge-stable",
+        "vivaldi-stable",
+    ];
+
+    for browser in CHROMIUM_BROWSERS {
+        if Command::new(browser)
+            .arg("--incognito")
+            .arg(url)
+            .spawn()
+            .is_ok()
+        {
+            return true;
+        }
+    }
+
+    Command::new("firefox")
+        .arg("--private-window")
+        .arg(url)
+        .spawn()
+        .is_ok()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn spawn_inprivate_browser(_url: &str) -> bool {
+    false
 }
 
 #[tauri::command]

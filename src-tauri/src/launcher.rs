@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -56,25 +57,45 @@ pub fn detect_java(hint: Option<&str>) -> Option<JavaInfo> {
 }
 
 /// Finds an already downloaded Mojang runtime inside the game directory.
-/// This is what makes Java detection useful on machines without a system JDK.
+/// This is what makes Java detection useful on machines without a system JDK,
+/// and on Linux it is the usual case: distributions rarely ship a JDK matching
+/// the Minecraft version.
 pub fn detect_runtime_java(game_dir: &Path) -> Option<JavaInfo> {
-    let entries = std::fs::read_dir(game_dir.join("runtime")).ok()?;
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        let exe = dir.join("bin").join(JAVA_EXE);
-        if !exe.is_file() {
-            continue;
-        }
-        if let Some(version) = read_java_version(&exe) {
-            return Some(JavaInfo {
-                path: exe.to_string_lossy().to_string(),
-                version: Some(version),
-                vendor: Some("Mojang Runtime".into()),
-                source: "runtime".into(),
-            });
-        }
+    let exe = find_java_under(&game_dir.join("runtime"), 4)?;
+    let version = read_java_version(&exe)?;
+    Some(JavaInfo {
+        path: exe.to_string_lossy().to_string(),
+        version: Some(version),
+        vendor: Some("Mojang Runtime".into()),
+        source: "runtime".into(),
+    })
+}
+
+/// Finds `bin/java` below a runtime root.
+///
+/// Mojang unpacks a runtime as `runtime/<component>/<platform>/<component>/`
+/// (`linux`, `windows-x64`, `mac-os`, …), so the binary is one to three levels
+/// below the folder the launcher names. Windows happened to work with a flat
+/// `bin/java` lookup; a depth-limited search works on every OS and keeps
+/// working when Mojang changes the layout again. Directories are visited in
+/// name order, so the result is deterministic.
+pub fn find_java_under(root: &Path, depth: usize) -> Option<PathBuf> {
+    let direct = root.join("bin").join(JAVA_EXE);
+    if direct.is_file() {
+        return Some(direct);
     }
-    None
+    if depth == 0 {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    dirs.into_iter()
+        .find_map(|dir| find_java_under(&dir, depth - 1))
 }
 
 fn java_candidates(hint: Option<&str>) -> Vec<(PathBuf, &'static str)> {
@@ -122,8 +143,13 @@ fn java_candidates(hint: Option<&str>) -> Vec<(PathBuf, &'static str)> {
             PathBuf::from("C:/Program Files (x86)/Common Files/Oracle/Java"),
         ]
     } else {
+        // Linux first (Fedora/Nobara and Arch/CachyOS package JDKs under
+        // /usr/lib/jvm), then the macOS bundle location.
         vec![
             PathBuf::from("/usr/lib/jvm"),
+            PathBuf::from("/usr/lib64/jvm"),
+            PathBuf::from("/usr/java"),
+            PathBuf::from("/opt"),
             PathBuf::from("/Library/Java/JavaVirtualMachines"),
         ]
     };
@@ -139,6 +165,15 @@ fn java_candidates(hint: Option<&str>) -> Vec<(PathBuf, &'static str)> {
                 scan_roots.push(base.join("Programs/Zulu"));
                 scan_roots.push(base.join(".jdks"));
             }
+        }
+    }
+
+    // Per-user runtimes on Linux: IntelliJ/toolbox downloads and SDKMAN.
+    if cfg!(target_os = "linux") {
+        if let Ok(home) = std::env::var("HOME") {
+            let home = PathBuf::from(home);
+            scan_roots.push(home.join(".jdks"));
+            scan_roots.push(home.join(".sdkman/candidates/java"));
         }
     }
 
@@ -187,7 +222,15 @@ fn java_candidates(hint: Option<&str>) -> Vec<(PathBuf, &'static str)> {
 }
 
 fn read_java_version(exe: &Path) -> Option<String> {
-    let output = Command::new(exe).arg("-version").output().ok()?;
+    let mut command = Command::new(exe);
+    command.arg("-version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command.output().ok()?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stderr),
@@ -320,6 +363,7 @@ pub fn build_plan(
     access_token: &str,
     version: &str,
     game_dir: &Path,
+    assets_dir: &Path,
     java: &JavaInfo,
     version_label: Option<&str>,
 ) -> Result<LaunchPlan> {
@@ -344,7 +388,6 @@ pub fn build_plan(
         .and_then(Value::as_str)
         .unwrap_or(version)
         .to_string();
-    let assets_dir = game_dir.join("assets");
     let natives_dir = version_dir.join("natives");
 
     let mut classpath_entries: Vec<String> = Vec::new();
@@ -586,7 +629,8 @@ mod tests {
             source: "runtime".into(),
         };
 
-        let plan = build_plan(&config, &account, "token", "26.2", &game_dir, &java, None)
+        let assets = game_dir.join("assets");
+        let plan = build_plan(&config, &account, "token", "26.2", &game_dir, &assets, &java, None)
             .expect("launch plan");
         assert!(plan
             .args
@@ -615,6 +659,7 @@ mod tests {
                 "token",
                 &fabric_id,
                 &game_dir,
+                &assets,
                 &java,
                 Some("Fabric 26.2"),
             )
@@ -640,7 +685,11 @@ mod tests {
 }
 
 /// Spawns the game process and returns its PID.
-pub fn spawn_game(plan: &LaunchPlan, game_dir: &Path, show_console: bool) -> Result<u32> {
+pub fn spawn_game(
+    plan: &LaunchPlan,
+    game_dir: &Path,
+    show_console: bool,
+) -> Result<std::process::Child> {
     let mut command = Command::new(&plan.java);
     command
         .args(&plan.args)
@@ -663,5 +712,80 @@ pub fn spawn_game(plan: &LaunchPlan, game_dir: &Path, show_console: bool) -> Res
     let child = command
         .spawn()
         .map_err(|err| LauncherError::Message(format!("Java konnte nicht gestartet werden: {err}")))?;
-    Ok(child.id())
+    Ok(child)
+}
+
+/// Instance id → Java process that this launcher started.
+///
+/// Keeping the `Child` lets the launcher reap a game that exited, so it is not
+/// reported as running (and does not stay a zombie process). No entry after a
+/// launcher restart: that game keeps running, but the launcher cannot stop it.
+static RUNNING: Mutex<Vec<(String, std::process::Child)>> = Mutex::new(Vec::new());
+
+fn lock_running() -> std::sync::MutexGuard<'static, Vec<(String, std::process::Child)>> {
+    RUNNING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Drops games that already exited; `try_wait` also reaps them.
+fn prune(entries: &mut Vec<(String, std::process::Child)>) {
+    entries.retain_mut(|(_, child)| matches!(child.try_wait(), Ok(None)));
+}
+
+/// Remembers the game process of an instance.
+pub fn record_running(instance_id: &str, child: std::process::Child) {
+    let mut entries = lock_running();
+    prune(&mut entries);
+    entries.retain(|(id, _)| id != instance_id);
+    entries.push((instance_id.to_string(), child));
+}
+
+/// Instance ids whose Java process is still alive.
+pub fn running_instance_ids() -> Vec<String> {
+    let mut entries = lock_running();
+    prune(&mut entries);
+    entries.iter().map(|(id, _)| id.clone()).collect()
+}
+
+fn terminate(pid: u32) {
+    #[cfg(unix)]
+    {
+        // SIGTERM lets Minecraft save and close its window.
+        let _ = std::process::Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.to_string())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+}
+
+/// Stops the game of this instance; `false` when it does not run (anymore).
+pub fn stop_running(instance_id: &str) -> bool {
+    let index = {
+        let mut entries = lock_running();
+        prune(&mut entries);
+        entries.iter().position(|(id, _)| id == instance_id)
+    };
+    let Some(index) = index else {
+        return false;
+    };
+    let removed = {
+        let mut entries = lock_running();
+        (index < entries.len()).then(|| entries.swap_remove(index))
+    };
+    let Some((_, mut child)) = removed else {
+        return false;
+    };
+    terminate(child.id());
+    // Waiting in a thread reaps the process once it has closed.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    true
 }

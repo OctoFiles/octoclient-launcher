@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "octoclient-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": {
+    "enabled": true
+  },
+  // TICKET_SECRET kommt aus .dev.vars (lokal) bzw. `wrangler secret put` (remote).
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "octoclient",
+      "database_id": "227d9566-81d0-48e7-966e-ed1e45bfea2e",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Release-Manifeste (latest.json / mod/latest.json); die Dateien selbst liegen
+  // als GitHub-Release-Assets. Namespace: `npx wrangler kv namespace create octoclient-releases`.
+  "kv_namespaces": [
+    {
+      "binding": "RELEASES",
+      "id": "af39787646d6466ebef00bfce7aede46"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "MEDIA", "class_name": "MediaObject" },
+      { "name": "HUB", "class_name": "Hub" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MediaObject", "Hub"]
+    }
+  ]
+}

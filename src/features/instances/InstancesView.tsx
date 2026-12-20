@@ -1,5 +1,26 @@
-import { Check, Download, Layers, Pencil, Play, Plus, RefreshCw, Star, Trash2, Upload } from "lucide-react";
-import { useRef, useState, type ChangeEvent } from "react";
+import {
+  Check,
+  Download,
+  FileText,
+  FolderOpen,
+  Image,
+  Layers,
+  Package,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  Server,
+  Settings2,
+  Sparkles,
+  Square,
+  Star,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { useState } from "react";
 
 import { Button } from "../../components/ui/Button";
 import { Modal } from "../../components/ui/Modal";
@@ -18,7 +39,7 @@ import {
   updateInstance,
   type InstanceDraft,
 } from "../../lib/instances";
-import type { Instance } from "../../lib/types";
+import type { Instance, LauncherConfig } from "../../lib/types";
 import { useLauncher } from "../../state/LauncherProvider";
 import { InstanceDetail } from "./InstanceDetail";
 import "./instances.css";
@@ -26,6 +47,46 @@ import "./instances.css";
 type Editor =
   | { mode: "create" }
   | { mode: "edit"; instance: Instance };
+
+/** One entry the export picker can include. */
+interface PackExportOption {
+  path: string;
+  label: string;
+  files: number;
+  bytes: number;
+  available: boolean;
+}
+
+interface PackExportResult {
+  path: string;
+  entries: number;
+}
+
+/** Result of a modpack import: a fresh instance plus its content snapshot. */
+interface PackImportOutcome {
+  imported: number;
+  skipped: string[];
+  instanceId: string;
+  instanceName: string;
+  config: LauncherConfig;
+}
+
+/** One icon per export entry, so the picker is readable at a glance. */
+const EXPORT_ICONS: Record<string, typeof Package> = {
+  mods: Package,
+  config: Settings2,
+  resourcepacks: Image,
+  shaderpacks: Sparkles,
+  "options.txt": FileText,
+  "servers.dat": Server,
+};
+
+function formatPackSize(bytes: number): string {
+  if (bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
 
 export function InstancesView() {
   const {
@@ -38,6 +99,10 @@ export function InstancesView() {
     updateConfig,
     launch,
     launching,
+    launchingInstanceId,
+    runningInstances,
+    cancelLaunch,
+    stopInstance,
     pushToast,
   } = useLauncher();
   const [editor, setEditor] = useState<Editor | null>(null);
@@ -49,7 +114,12 @@ export function InstancesView() {
   const [pendingDelete, setPendingDelete] = useState<Instance | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [packBusy, setPackBusy] = useState(false);
-  const packRef = useRef<HTMLInputElement>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportOptions, setExportOptions] = useState<PackExportOption[]>([]);
+  const [exportSelected, setExportSelected] = useState<string[]>([]);
+  const [exporting, setExporting] = useState(false);
+  const [exportResult, setExportResult] = useState<PackExportResult | null>(null);
+  const [revealing, setRevealing] = useState(false);
 
   const instances = listInstances(config);
   const active = activeInstance(config);
@@ -99,37 +169,74 @@ export function InstancesView() {
       version: draft.version,
       modProfile: draft.modProfile,
     };
-    updateConfig((current) =>
+    const next =
       editor.mode === "create"
-        ? createInstance(current, clean)
-        : updateInstance(current, editor.instance.id, clean),
-    );
+        ? createInstance(config, clean)
+        : updateInstance(config, editor.instance.id, clean);
+    updateConfig(() => next);
     setEditor(null);
+    if (editor.mode === "create") {
+      const created = listInstances(next).find(
+        (entry) => !listInstances(config).some((old) => old.id === entry.id),
+      );
+      if (created) void addOctoClientMod(created.id, created.name, next);
+    }
   };
 
-  const importPack = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
+  // A new instance gets the newest OctoClient mod jar right away, so it is in
+  // the mods folder before the first start.
+  const addOctoClientMod = async (
+    instanceId: string,
+    name: string,
+    nextConfig?: LauncherConfig,
+  ) => {
+    if (!isDesktop) return;
+    try {
+      // The autosave is debounced; the backend needs the new instance now.
+      if (nextConfig) await invoke<LauncherConfig>("save_config", { config: nextConfig });
+      const note = await invoke<string | null>("ensure_instance_mod", { instanceId });
+      if (note) pushToast("success", `OctoClient-Mod in „${name}“ hinzugefügt.`);
+    } catch {
+      /* the first start installs it later */
+    }
+  };
+
+  // The picker hands over a path and Rust reads the file itself; a 500 MB pack
+  // as base64 through the webview ran the renderer out of memory.
+  const importPack = async () => {
     if (!isDesktop) {
       pushToast("info", "Pakete lassen sich nur in der Desktop-App importieren.");
       return;
     }
+    let path: string | null = null;
+    try {
+      const picked = await openFileDialog({
+        multiple: false,
+        directory: false,
+        title: "Modpack auswählen",
+        filters: [
+          {
+            name: "Modpacks",
+            extensions: ["mrpack", "noriskpack", "octopack", "zip"],
+          },
+        ],
+      });
+      path = typeof picked === "string" ? picked : null;
+    } catch (error) {
+      pushToast("error", errorMessage(error));
+      return;
+    }
+    if (!path) return;
     setPackBusy(true);
     try {
-      const data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error("Die Datei konnte nicht gelesen werden."));
-        reader.onload = () => resolve(String(reader.result));
-        reader.readAsDataURL(file);
-      });
-      const outcome = await invoke<{ imported: number; skipped: string[] }>(
-        "import_pack_file",
-        { name: file.name, data },
-      );
+      const outcome = await invoke<PackImportOutcome>("import_pack_path", { path });
+      // The backend created the instance, so adopt its config wholesale.
+      updateConfig(() => outcome.config);
+      setDetailId(outcome.instanceId);
+      void addOctoClientMod(outcome.instanceId, outcome.instanceName);
       pushToast(
         "success",
-        `${file.name}: ${outcome.imported} Dateien importiert${outcome.skipped.length ? `, ${outcome.skipped.length} übersprungen` : ""}.`,
+        `Instanz „${outcome.instanceName}“ erstellt · ${outcome.imported} Dateien${outcome.skipped.length ? `, ${outcome.skipped.length} übersprungen` : ""}.`,
       );
     } catch (error) {
       pushToast("error", errorMessage(error));
@@ -138,22 +245,52 @@ export function InstancesView() {
     }
   };
 
-  const exportPack = async () => {
+  const openExport = async () => {
     if (!isDesktop) {
       pushToast("info", "Pakete lassen sich nur in der Desktop-App exportieren.");
       return;
     }
-    setPackBusy(true);
+    setExportResult(null);
+    setExportOpen(true);
     try {
-      const result = await invoke<{ path: string; entries: number }>(
-        "export_instance_pack",
-        { instanceId: active.id },
-      );
-      pushToast("success", `${result.entries} Dateien gespeichert: ${result.path}`);
+      const options = await invoke<PackExportOption[]>("pack_export_options", {
+        instanceId: active.id,
+      });
+      setExportOptions(options);
+      setExportSelected(options.filter((option) => option.available).map((option) => option.path));
+    } catch (error) {
+      setExportOptions([]);
+      setExportSelected([]);
+      pushToast("error", errorMessage(error));
+    }
+  };
+
+  const runExport = async () => {
+    if (exportSelected.length === 0) return;
+    setExporting(true);
+    try {
+      const result = await invoke<PackExportResult>("export_instance_pack", {
+        instanceId: active.id,
+        paths: exportSelected,
+      });
+      setExportResult(result);
+      pushToast("success", `Pack exportiert: ${result.entries} Dateien.`);
     } catch (error) {
       pushToast("error", errorMessage(error));
     } finally {
-      setPackBusy(false);
+      setExporting(false);
+    }
+  };
+
+  const revealExport = async () => {
+    if (!exportResult) return;
+    setRevealing(true);
+    try {
+      await invoke<string>("reveal_export_file", { path: exportResult.path });
+    } catch (error) {
+      pushToast("error", errorMessage(error));
+    } finally {
+      setRevealing(false);
     }
   };
 
@@ -163,24 +300,13 @@ export function InstancesView() {
         <div>
           <span className="eyebrow">Spielprofile</span>
           <h1 className="view-title">Instanzen</h1>
-          <p className="view-sub">
-            Minecraft-Version und Loader als eigenes Setup. Klicke eine Instanz an, um
-            Mods, Resource Packs, Shader und Modpacks über Modrinth zu verwalten.
-          </p>
         </div>
         <div className="instance-head-actions">
-          <input
-            ref={packRef}
-            type="file"
-            accept=".mrpack,.noriskpack,.octopack,.zip"
-            hidden
-            onChange={(event) => void importPack(event)}
-          />
           <Button
             variant="secondary"
             icon={<Upload size={14} />}
             loading={packBusy}
-            onClick={() => packRef.current?.click()}
+            onClick={() => void importPack()}
           >
             Pack importieren
           </Button>
@@ -188,7 +314,7 @@ export function InstancesView() {
             variant="secondary"
             icon={<Download size={14} />}
             loading={packBusy}
-            onClick={() => void exportPack()}
+            onClick={() => void openExport()}
           >
             Export
           </Button>
@@ -250,11 +376,9 @@ export function InstancesView() {
               </header>
 
               <h2 className="instance-card__name">{instance.name}</h2>
-              <p className="instance-card__meta">
-                {loader.name} · {loader.description}
-              </p>
+              <p className="instance-card__meta">{loader.name}</p>
 
-              <div className="instance-card__tags">
+                              <div className="instance-card__tags">
                 <span
                   className={["instance-tag", isInstalled ? "instance-tag--ok" : ""]
                     .filter(Boolean)
@@ -262,6 +386,9 @@ export function InstancesView() {
                 >
                   {isInstalled ? "installiert" : "nicht installiert"}
                 </span>
+                {runningInstances.includes(instance.id) ? (
+                  <span className="instance-tag instance-tag--running">läuft</span>
+                ) : null}
                 {instance.favorite ? (
                   <span className="instance-tag instance-tag--fav">Favorit</span>
                 ) : null}
@@ -287,16 +414,38 @@ export function InstancesView() {
                   </Button>
                 )}
                 <div className="instance-card__actions">
-                  <button
-                    type="button"
-                    className="icon-btn instance-play"
-                    onClick={() => startInstance(instance)}
-                    disabled={launching}
-                    aria-label={`${instance.name} starten`}
-                    title="Diese Instanz starten"
-                  >
-                    <Play size={14} fill="currentColor" />
-                  </button>
+                  {launching && launchingInstanceId === instance.id ? (
+                    <button
+                      type="button"
+                      className="icon-btn instance-stop"
+                      onClick={cancelLaunch}
+                      aria-label={`${instance.name} abbrechen`}
+                      title="Download und Start abbrechen"
+                    >
+                      <X size={14} />
+                    </button>
+                  ) : runningInstances.includes(instance.id) ? (
+                    <button
+                      type="button"
+                      className="icon-btn instance-stop"
+                      onClick={() => void stopInstance(instance.id)}
+                      aria-label={`${instance.name} stoppen`}
+                      title="Minecraft dieser Instanz beenden"
+                    >
+                      <Square size={13} fill="currentColor" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="icon-btn instance-play"
+                      onClick={() => startInstance(instance)}
+                      disabled={launching}
+                      aria-label={`${instance.name} starten`}
+                      title="Diese Instanz starten"
+                    >
+                      <Play size={14} fill="currentColor" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="icon-btn"
@@ -401,9 +550,6 @@ export function InstancesView() {
               }))}
               onChange={(event) => setDraft({ ...draft, modProfile: event.target.value })}
             />
-            <span className="instance-field__hint">
-              {findLoader(draft.modProfile).description}
-            </span>
           </label>
         </div>
       </Modal>
@@ -437,6 +583,88 @@ export function InstancesView() {
           „{pendingDelete?.name}“ wird entfernt. Falls sie aktiv war, übernimmt die erste
           verbleibende Instanz. Skin, Cape und Einstellungen bleiben unverändert.
         </p>
+      </Modal>
+
+      <Modal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        title="Pack exportieren"
+        subtitle={`${active.name} · ${active.version}`}
+        size="sm"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setExportOpen(false)}>
+              Schließen
+            </Button>
+            <Button
+              variant="primary"
+              loading={exporting}
+              disabled={exportSelected.length === 0}
+              onClick={() => void runExport()}
+            >
+              Exportieren
+            </Button>
+          </>
+        }
+      >
+        <div className="instance-form">
+          <p className="instance-field__hint">
+            Wähle, was in die Datei kommt. Der Export entsteht als .mrpack und lässt
+            sich in Modrinth, Prism, MultiMC, ATLauncher und NoRisk importieren;
+            nicht ausgewählte Ordner bleiben draußen.
+          </p>
+          <ul className="pack-export-list">
+            {exportOptions.map((option) => {
+              const checked = exportSelected.includes(option.path);
+              return (
+                <li key={option.path} className="pack-export-row">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!option.available}
+                      onChange={(event) =>
+                        setExportSelected((current) =>
+                          event.target.checked
+                            ? [...current, option.path]
+                            : current.filter((entry) => entry !== option.path),
+                        )
+                      }
+                    />
+                    {(() => {
+                      const Icon = EXPORT_ICONS[option.path] ?? Package;
+                      return <Icon size={13} className="pack-export-row__icon" />;
+                    })()}
+                    <span className="pack-export-row__label">{option.label}</span>
+                    <span className="pack-export-row__meta">
+                      {option.available
+                        ? `${option.files} Datei${option.files === 1 ? "" : "en"} · ${formatPackSize(option.bytes)}`
+                        : "nicht vorhanden"}
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+          {exportOptions.length === 0 ? (
+            <p className="detail-empty">Keine exportierbaren Inhalte gefunden.</p>
+          ) : null}
+          {exportResult ? (
+            <div className="pack-export-result" role="status">
+              <strong>Export fertig · {exportResult.entries} Dateien</strong>
+              <code className="path-box">{exportResult.path}</code>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<FolderOpen size={14} />}
+                loading={revealing}
+                onClick={() => void revealExport()}
+              >
+                Ordner öffnen
+              </Button>
+            </div>
+          ) : null}
+        </div>
       </Modal>
 
       {detailId ? (

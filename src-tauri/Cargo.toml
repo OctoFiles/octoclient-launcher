@@ -1,6 +1,6 @@
 [package]
 name = "octoclient"
-version = "0.1.9"
+version = "0.7.24"
 description = "OctoClient Launcher"
 authors = ["OctoClient"]
 edition = "2021"
@@ -16,20 +16,26 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "net", "io-util", "fs", "macros"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 # Without an explicit platform store `keyring` keeps sessions only in memory, so
-# every restart looked like a sign-out. Windows is the supported target.
-keyring = { version = "3", features = ["windows-native"] }
+# every restart looked like a sign-out. One platform store per OS: Windows
+# Credential Manager, macOS Keychain, Linux Secret Service (KWallet /
+# gnome-keyring over D-Bus). `crypto-rust` keeps OpenSSL out of the build.
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 base64 = "0.22"
 sysinfo = "0.33"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
 sha1 = "0.10"
+sha2 = "0.10"
 futures = "0.3"
 
 [[bin]]

@@ -7,6 +7,7 @@ import { SkinHead } from "../../components/ui/SkinHead";
 import { Spinner } from "../../components/ui/Spinner";
 import { openExternal } from "../../lib/bridge";
 import { formatDate } from "../../lib/format";
+import { profileSkinSource } from "../../lib/skin-source";
 import { useLauncher } from "../../state/LauncherProvider";
 import "./auth.css";
 
@@ -27,6 +28,7 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
     switchAccount,
     removeAccount,
     openAuthPopup,
+    openAuthPrivate,
     pushToast,
   } = useLauncher();
   const [busy, setBusy] = useState(false);
@@ -143,7 +145,7 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
           <div className="auth-account__head">
             <SkinHead
               skinId={config.profile.skinId}
-              skinDataUrlSrc={config.profile.customSkinDataUrl ?? account.skinDataUrl}
+              skinDataUrlSrc={profileSkinSource(config.profile, account).dataUrl}
               size={56}
             />
             <div className="auth-account__id">
@@ -210,7 +212,8 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
               })}
               <p className="auth-accounts__hint">
                 Wechseln gilt sofort – ohne neue Anmeldung. „Konto hinzufügen“ startet
-                einen weiteren Microsoft-Login.
+                einen weiteren Microsoft-Login in einem Fenster ohne gespeicherte
+                Sitzung.
               </p>
             </div>
           ) : null}
@@ -227,21 +230,35 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
             <span className="auth-step__num">1</span>
             <div>
               <p>Öffne die Microsoft-Anmeldeseite</p>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<ExternalLink size={13} />}
-                onClick={() => void openAuthPopup(pending.verificationUri)}
-              >
-                {pending.verificationUri.replace(/^https?:\/\//, "")}
-              </Button>{" "}
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void openExternal(pending.verificationUri)}
-              >
-                Im Browser öffnen
-              </Button>
+              <div className="auth-step__actions">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<ExternalLink size={13} />}
+                  onClick={() => void openAuthPopup(pending.verificationUri)}
+                >
+                  Anmeldefenster
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void openAuthPrivate(pending.verificationUri)}
+                >
+                  Privates Fenster
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void openExternal(pending.verificationUri)}
+                >
+                  Im Browser
+                </Button>
+              </div>
+              <p className="auth-step__hint">
+                Anmeldefenster und privates Fenster starten ohne gespeicherte
+                Microsoft-Sitzung. So landet Microsoft nicht automatisch im
+                Hauptkonto – auch ein zweites Konto lässt sich eingeben.
+              </p>
             </div>
           </div>
 

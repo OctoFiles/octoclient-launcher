@@ -14,6 +14,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use futures::stream::{self, StreamExt};
@@ -43,6 +44,33 @@ pub struct InstallProgress {
 }
 
 pub type ProgressSink = Arc<dyn Fn(InstallProgress) + Send + Sync>;
+
+/// Set while the user aborts a start that is still downloading.
+///
+/// The launch command clears it before and after every start; the download
+/// loops stop at the next finished file, so a cancelled start never spawns
+/// Minecraft and the next attempt simply continues where this one stopped.
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// Prepares a fresh start; a leftover flag from the previous one is dropped.
+pub fn begin_launch() {
+    CANCEL.store(false, Ordering::SeqCst);
+}
+
+/// Clears the flag once the start ended (success, error or cancellation).
+pub fn end_launch() {
+    CANCEL.store(false, Ordering::SeqCst);
+}
+
+/// Asks the running start to stop at the next download boundary.
+pub fn request_cancel() {
+    CANCEL.store(true, Ordering::SeqCst);
+}
+
+/// Whether the user cancelled the start that is running right now.
+pub fn cancelled() -> bool {
+    CANCEL.load(Ordering::SeqCst)
+}
 
 #[derive(Debug)]
 pub struct InstallOutcome {
@@ -78,6 +106,7 @@ pub struct FabricInstall {
 pub async fn install(
     http: &reqwest::Client,
     game_dir: &Path,
+    assets_dir: &Path,
     version_id: &str,
     progress: ProgressSink,
 ) -> Result<InstallOutcome> {
@@ -168,7 +197,7 @@ pub async fn install(
             .get("id")
             .and_then(Value::as_str)
             .unwrap_or(version_id);
-        let indexes_dir = game_dir.join("assets").join("indexes");
+        let indexes_dir = assets_dir.join("indexes");
         std::fs::create_dir_all(&indexes_dir)?;
         let index_path = indexes_dir.join(format!("{index_id}.json"));
         let index_sha = asset_index.get("sha1").and_then(Value::as_str);
@@ -192,8 +221,7 @@ pub async fn install(
                     continue;
                 }
                 let prefix = &hash[..2];
-                let target = game_dir
-                    .join("assets")
+                let target = assets_dir
                     .join("objects")
                     .join(prefix)
                     .join(hash);
@@ -232,6 +260,7 @@ pub async fn install_fabric(
     http: &reqwest::Client,
     game_dir: &Path,
     mc_version: &str,
+    loader_version: Option<&str>,
     progress: ProgressSink,
 ) -> Result<FabricInstall> {
     emit(&progress, mc_version, "fabric", 0, 1);
@@ -241,13 +270,23 @@ pub async fn install_fabric(
     )
     .await?;
     let loaders: Vec<Value> = serde_json::from_str(&loaders_raw)?;
-    let loader_version = loaders
-        .iter()
-        .find(|entry| {
-            entry
-                .pointer("/loader/stable")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
+    // A version pinned on the instance wins, but only if Fabric still lists it.
+    let requested = loader_version
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let loader_version = requested
+        .and_then(|wanted| {
+            loaders.iter().find(|entry| {
+                entry.pointer("/loader/version").and_then(Value::as_str) == Some(wanted)
+            })
+        })
+        .or_else(|| {
+            loaders.iter().find(|entry| {
+                entry
+                    .pointer("/loader/stable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            })
         })
         .or_else(|| loaders.first())
         .and_then(|entry| entry.pointer("/loader/version").and_then(Value::as_str))
@@ -505,8 +544,7 @@ pub async fn ensure_java(
     };
 
     let runtime_dir = game_dir.join("runtime").join(component);
-    let java_path = runtime_dir.join("bin").join(JAVA_EXE);
-    if java_path.is_file() {
+    if crate::launcher::find_java_under(&runtime_dir, 4).is_some() {
         return Ok(runtime_info(&runtime_dir, component));
     }
 
@@ -570,7 +608,7 @@ pub async fn ensure_java(
 
     download_many(http, tasks, "", "runtime", &progress).await?;
 
-    if !java_path.is_file() {
+    if crate::launcher::find_java_under(&runtime_dir, 4).is_none() {
         return Err(LauncherError::Message(
             "Die Java-Runtime konnte nicht installiert werden.".into(),
         ));
@@ -588,17 +626,34 @@ pub async fn ensure_java(
 }
 
 fn runtime_info(runtime_dir: &Path, component: &str) -> JavaInfo {
+    let exe = crate::launcher::find_java_under(runtime_dir, 4)
+        .unwrap_or_else(|| runtime_dir.join("bin").join(JAVA_EXE));
+    make_executable(&exe);
     JavaInfo {
-        path: runtime_dir
-            .join("bin")
-            .join(JAVA_EXE)
-            .to_string_lossy()
-            .to_string(),
+        path: exe.to_string_lossy().to_string(),
         version: runtime_version(runtime_dir),
         vendor: Some(format!("Mojang Runtime · {component}")),
         source: "runtime".into(),
     }
 }
+
+/// Files are written byte-for-byte from the manifest, so on Unix the `java`
+/// binary arrives with mode 0644 and the launch fails with "Permission
+/// denied". Restore the executable bit after (and before) every start.
+#[cfg(unix)]
+fn make_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(metadata) = std::fs::metadata(path) {
+        let mut permissions = metadata.permissions();
+        if permissions.mode() & 0o111 != 0o111 {
+            permissions.set_mode(0o755);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) {}
 
 fn runtime_version(runtime_dir: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(runtime_dir.join("release")).ok()?;
@@ -726,6 +781,11 @@ async fn download_many(
     .buffer_unordered(CONCURRENCY);
 
     while let Some((_size, result)) = stream.next().await {
+        if cancelled() {
+            // Dropping the stream cancels the requests still in flight; the
+            // files downloaded so far stay and are skipped on the next start.
+            return Err(LauncherError::Cancelled);
+        }
         bytes += result?;
         done += 1;
         if done == total || done % 25 == 0 {
@@ -959,8 +1019,10 @@ mod tests {
             }
         });
 
-        let outcome = tauri::async_runtime::block_on(install(&client, &dir, "26.2", progress))
-            .expect("install 26.2");
+        let assets = dir.join("assets");
+        let outcome =
+            tauri::async_runtime::block_on(install(&client, &dir, &assets, "26.2", progress))
+                .expect("install 26.2");
         println!(
             "installed {} ({} files, {} bytes, java {:?})",
             outcome.version, outcome.files, outcome.bytes, outcome.java_component
@@ -976,6 +1038,7 @@ mod tests {
             &client,
             &dir,
             "26.2",
+            None,
             Arc::new(|_: InstallProgress| {}),
         ))
         .expect("install fabric");

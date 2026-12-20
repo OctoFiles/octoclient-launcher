@@ -18,7 +18,7 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
 ];
 
 export function NewsView() {
-  const { news, newsSource, refreshNews } = useLauncher();
+  const { news, refreshNews } = useLauncher();
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState<string | null>(news[0]?.id ?? null);
@@ -45,11 +45,6 @@ export function NewsView() {
         <div>
           <span className="eyebrow">Changelog & Neuigkeiten</span>
           <h1 className="view-title">News & Patches</h1>
-          <p className="view-sub">
-            {newsSource === "remote"
-              ? "Remote-Feed aktiv — lokale Meldungen bleiben als Fallback erhalten."
-              : "Lokaler Feed. Ein Remote-Feed lässt sich in den Einstellungen anbinden."}
-          </p>
         </div>
         <Button
           variant="secondary"

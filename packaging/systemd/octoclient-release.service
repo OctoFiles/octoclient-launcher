@@ -1,0 +1,15 @@
+[Unit]
+Description=OctoClient: Mod-Jar veröffentlichen
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# No WorkingDirectory: this folder has spaces in its name, which makes systemd
+# fail with "Changing to the requested working directory failed". The script
+# finds its own repo from its path.
+
+# gh and wrangler live in the user's folders, not in /usr/bin.
+Environment=PATH=/home/doctocapybara/.cargo/bin:/home/doctocapybara/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/node "/run/media/doctocapybara/2 Terabyte/ki/opencode projekts/launcher/scripts/watch-release.mjs"
+TimeoutStartSec=30min

@@ -1,0 +1,15 @@
+[Unit]
+Description=OctoClient: neuen Launcher-Build bauen und veröffentlichen
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# The script finds its own repo from its path; WorkingDirectory cannot take
+# this folder because of the spaces in its name.
+
+# cargo-xwin, gh and wrangler live in the user's folders, not in /usr/bin.
+Environment=PATH=/home/doctocapybara/.cargo/bin:/home/doctocapybara/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/node "/run/media/doctocapybara/2 Terabyte/ki/opencode projekts/launcher/scripts/watch-launcher.mjs" --build
+# A fresh Windows cross build can take a quarter of an hour.
+TimeoutStartSec=90min

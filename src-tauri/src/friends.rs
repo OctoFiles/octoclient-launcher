@@ -86,6 +86,26 @@ impl FriendsDb {
         self.load().find(uuid, server)
     }
 
+    /// An identity for this player on any server, newest first.
+    ///
+    /// Used when the friends server moves: the stored secret still belongs to the
+    /// player, so the migrated database recognises them instead of starting over.
+    pub fn any_identity(&self, uuid: &str) -> Option<Identity> {
+        let store = self.load();
+        store
+            .identities
+            .iter()
+            .rev()
+            .find(|entry| entry.uuid.eq_ignore_ascii_case(uuid))
+            .cloned()
+            .or_else(|| {
+                store
+                    .identity
+                    .clone()
+                    .filter(|entry| entry.uuid.eq_ignore_ascii_case(uuid))
+            })
+    }
+
     /// Stores the availability picked in the friends tab.
     pub fn set_presence(&self, uuid: &str, server: &str, presence: &str) -> Result<()> {
         let mut store = self.load();

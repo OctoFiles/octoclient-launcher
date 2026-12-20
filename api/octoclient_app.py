@@ -14,6 +14,8 @@ Endpoints (identical to octoclient_api.py):
     GET    /v1/loadouts?uuid=<u>&uuid=<u>
     POST   /v1/loadouts          {"uuid": "...", "name": "...", "loadout": "..."}
     DELETE /v1/loadouts/<uuid>
+    GET    /v1/skins?uuid=<u>&uuid=<u>
+    POST   /v1/skins             {"uuid": "...", "skin": "data:image/png;base64,...", "model": "classic"}
 Client config (config/octoclient_api.json):
     { "enabled": true, "url": "https://USERNAME.pythonanywhere.com",
       "token": "", "pollSeconds": 5 }
@@ -37,6 +39,15 @@ import octoclient_friends as friends
 
 MAX_LOADOUT = 512
 MAX_NAME = 32
+# A published skin is a PNG data URL. 64×64 skins are a few KB; HD skins and
+# noise-heavy artwork stay well below this cap.
+MAX_SKIN = 1_500_000
+SKIN_RE = re.compile(r"^data:image/png;base64,[A-Za-z0-9+/=]+$")
+# Launcher loadout: module names the game switches on by name, so the launcher
+# never has to rebuild the mod's own bar-separated format.
+MAX_LAUNCHER_ENTRIES = 64
+MAX_MODULE_NAME = 80
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
                      r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # Keep accepting optional fields added by newer clients, including nametag
@@ -75,6 +86,72 @@ def init_db() -> None:
                    updated  REAL NOT NULL
                )"""
         )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS launcher_loadouts (
+                   uuid      TEXT PRIMARY KEY,
+                   modules   TEXT NOT NULL,
+                   selection TEXT NOT NULL,
+                   updated   REAL NOT NULL
+               )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS skins (
+                   uuid    TEXT PRIMARY KEY,
+                   skin    TEXT NOT NULL,
+                   model   TEXT NOT NULL,
+                   updated REAL NOT NULL
+               )"""
+        )
+
+
+def _clean_list(values) -> list:
+    """Module names / catalogue ids sent by the launcher, cleaned and capped."""
+    if not isinstance(values, list):
+        return []
+    clean: list[str] = []
+    for value in values:
+        text = str(value if value is not None else "").strip()
+        if (not text or len(text) > MAX_MODULE_NAME or CONTROL_RE.search(text)
+                or "|" in text):
+            continue
+        if text not in clean:
+            clean.append(text)
+        if len(clean) >= MAX_LAUNCHER_ENTRIES:
+            break
+    return clean
+
+
+def store_launcher(entry_uuid: str, modules: list, selection: list) -> None:
+    with DB_LOCK, connect() as connection:
+        connection.execute(
+            "INSERT INTO launcher_loadouts (uuid, modules, selection, updated) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(uuid) DO UPDATE SET "
+            "modules=excluded.modules, selection=excluded.selection, "
+            "updated=excluded.updated",
+            (entry_uuid, json.dumps(modules), json.dumps(selection), time.time()),
+        )
+
+
+def launcher_loadout(entry_uuid: str):
+    """The launcher loadout of one player, or None."""
+    with DB_LOCK, connect() as connection:
+        row = connection.execute(
+            "SELECT uuid, modules, selection, updated FROM launcher_loadouts "
+            "WHERE uuid = ?",
+            (entry_uuid,),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        modules = json.loads(row[1])
+    except (TypeError, ValueError):
+        modules = []
+    try:
+        selection = json.loads(row[2])
+    except (TypeError, ValueError):
+        selection = []
+    return {"uuid": row[0], "modules": modules, "selection": selection,
+            "updated": row[3]}
 
 
 def store(entry_uuid: str, name: str, loadout: str) -> None:
@@ -97,6 +174,33 @@ def lookup(uuids: list[str]) -> dict[str, str]:
             uuids,
         ).fetchall()
     return {row[0]: row[1] for row in rows}
+
+
+def store_skin(entry_uuid: str, skin: str, model: str) -> None:
+    with DB_LOCK, connect() as connection:
+        connection.execute(
+            "INSERT INTO skins (uuid, skin, model, updated) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(uuid) DO UPDATE SET skin=excluded.skin, "
+            "model=excluded.model, updated=excluded.updated",
+            (entry_uuid, skin, model, time.time()),
+        )
+
+
+def forget_skin(entry_uuid: str) -> None:
+    with DB_LOCK, connect() as connection:
+        connection.execute("DELETE FROM skins WHERE uuid = ?", (entry_uuid,))
+
+
+def lookup_skins(uuids: list[str]) -> dict[str, dict]:
+    if not uuids:
+        return {}
+    placeholders = ",".join("?" for _ in uuids)
+    with DB_LOCK, connect() as connection:
+        rows = connection.execute(
+            f"SELECT uuid, skin, model FROM skins WHERE uuid IN ({placeholders})",
+            uuids,
+        ).fetchall()
+    return {row[0]: {"skin": row[1], "model": row[2]} for row in rows}
 
 
 def forget(entry_uuid: str) -> bool:
@@ -177,6 +281,37 @@ def application(environ, start_response):
         if environ.get("HTTP_AUTHORIZATION", "") != f"Bearer {TOKEN}":
             return respond(start_response, 401, {"error": "unauthorized"})
 
+    if path == "/v1/skins" and method == "GET":
+        wanted = [value.strip().lower()
+                  for value in parse_qs(environ.get("QUERY_STRING", "")).get("uuid", [])]
+        wanted = [value for value in wanted if UUID_RE.match(value)][:32]
+        return respond(start_response, 200, {"skins": lookup_skins(wanted)})
+
+    if path == "/v1/skins" and method == "POST":
+        raw = read_body(environ)
+        if not raw:
+            return respond(start_response, 400, {"error": "bad body"})
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return respond(start_response, 400, {"error": "invalid json"})
+        if not isinstance(body, dict):
+            return respond(start_response, 400, {"error": "invalid json"})
+        entry_uuid = str(body.get("uuid", "")).strip().lower()
+        if not UUID_RE.match(entry_uuid):
+            return respond(start_response, 400, {"error": "invalid uuid"})
+        skin = str(body.get("skin", "") or "")
+        model = "slim" if str(body.get("model", "")).strip().lower() == "slim" else "classic"
+        # An empty skin clears the entry: the player is back on their account
+        # skin, which every launcher reads from Mojang anyway.
+        if not skin:
+            forget_skin(entry_uuid)
+            return respond(start_response, 200, {"ok": True, "cleared": True})
+        if len(skin) > MAX_SKIN or not SKIN_RE.match(skin):
+            return respond(start_response, 400, {"error": "invalid skin"})
+        store_skin(entry_uuid, skin, model)
+        return respond(start_response, 200, {"ok": True})
+
     if path.startswith("/v1/friends"):
         raw = read_body(environ) if method == "POST" else b""
         status, payload = friends.handle(
@@ -210,6 +345,34 @@ def application(environ, start_response):
             return respond(start_response, 400, {"error": "invalid loadout"})
         store(entry_uuid, name, loadout)
         return respond(start_response, 200, {"ok": True})
+
+    if path == "/v1/launcher/loadout":
+        query = parse_qs(environ.get("QUERY_STRING", ""))
+        if method == "GET":
+            wanted = (query.get("uuid") or [""])[0].strip().lower()
+            if not UUID_RE.match(wanted):
+                return respond(start_response, 400, {"error": "invalid uuid"})
+            return respond(start_response, 200,
+                           {"loadout": launcher_loadout(wanted)})
+
+        if method == "POST":
+            player = friends.auth(
+                lambda name: environ.get("HTTP_" + name.upper().replace("-", "_"), ""))
+            if not player:
+                return respond(start_response, 401,
+                               {"error": "player auth required"})
+            raw = read_body(environ)
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return respond(start_response, 400, {"error": "invalid json"})
+            if not isinstance(body, dict):
+                return respond(start_response, 400, {"error": "invalid json"})
+            modules = _clean_list(body.get("modules"))
+            selection = _clean_list(body.get("selection"))
+            store_launcher(str(player["uuid"]).lower(), modules, selection)
+            return respond(start_response, 200,
+                           {"ok": True, "count": len(modules)})
 
     prefix = "/v1/loadouts/"
     if path.startswith(prefix) and method == "DELETE":

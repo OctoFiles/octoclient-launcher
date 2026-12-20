@@ -5,6 +5,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::config::LauncherConfig;
+use crate::curseforge;
 use crate::error::{LauncherError, Result};
 use crate::instances::{self, ContentEntry, ContentManifest, ContentSnapshot, InstalledPack};
 use crate::minecraft_meta::{self, VersionCatalog};
@@ -39,6 +40,27 @@ pub struct InstanceInfo {
     pub resourcepacks: usize,
     pub shaderpacks: usize,
     pub packs: usize,
+}
+
+/// Puts the newest OctoClient mod jar into an instance right after it was
+/// created, so the mod is there before the first start.
+#[tauri::command]
+pub async fn ensure_instance_mod(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> Result<Option<String>> {
+    let config = state.config();
+    let (instance, dir) = instance_dir_for(&app, &state, &config, &instance_id)?;
+    instances::ensure_layout(&dir)?;
+    crate::octoclient_mod::ensure_installed(
+        &state.http,
+        &state.paths.data_dir,
+        &dir,
+        &instance.version,
+        &instance.mod_profile,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -155,6 +177,7 @@ pub async fn install_modrinth_content(
             icon_url: installed.icon_url,
             version_number: Some(installed.version_number),
             size: installed.size,
+            enabled: true,
         },
     )?;
 
@@ -205,6 +228,7 @@ pub async fn install_modrinth_modpack(
             icon_url: None,
             version_number: None,
             size: entry.size,
+            enabled: true,
         })
         .collect();
 
@@ -316,232 +340,263 @@ pub fn open_instance_folder(
     Ok(dir.to_string_lossy().to_string())
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct PackIndex {
-    #[serde(default)]
-    files: Vec<PackIndexFile>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct PackIndexFile {
-    path: String,
-    #[serde(default)]
-    downloads: Vec<String>,
-}
-
-/// Imports a local `.mrpack`, `.noriskpack`, `.octopack` or `.zip` pack into
-/// the active instance. Modrinth packs download their listed files; overrides
-/// from any format are extracted below `overrides/`.
+/// Selects one installed content file in the system file explorer, so you can
+/// see where it lives (works for enabled and `.disabled` files alike).
 #[tauri::command]
-pub async fn import_pack_file(
+pub fn reveal_instance_content(
     app: AppHandle,
     state: State<'_, AppState>,
-    name: String,
-    data: String,
-) -> Result<ImportOutcome> {
-    use base64::Engine as _;
-    use std::io::Read;
-
-    let _ = &name;
-    let payload = data.split_once(',').map(|(_, body)| body).unwrap_or(&data);
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(payload)
-        .map_err(|_| LauncherError::Invalid("Die Paketdatei konnte nicht gelesen werden.".into()))?;
+    instance_id: String,
+    path: String,
+) -> Result<String> {
     let config = state.config();
-    let (_, dir) = super::active_instance_dir(&app, &state, &config)?;
+    let (_, dir) = instance_dir_for(&app, &state, &config, &instance_id)?;
+    let relative = instances::safe_relative(&path)
+        .ok_or_else(|| LauncherError::Invalid("Ungültiger Dateipfad.".into()))?;
+    let target = dir.join(relative);
+    app.opener().reveal_item_in_dir(&target).map_err(|err| {
+        LauncherError::Message(format!(
+            "Datei konnte nicht im Explorer geöffnet werden: {err}"
+        ))
+    })?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+/// Switches one installed file off/on by renaming it; nothing is deleted.
+#[tauri::command]
+pub fn toggle_instance_content(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instance_id: String,
+    kind: String,
+    path: String,
+    enabled: bool,
+) -> Result<ContentSnapshot> {
+    let config = state.config();
+    let (_, dir) = instance_dir_for(&app, &state, &config, &instance_id)?;
+    let mut manifest = ContentManifest::load(&dir)?;
+    instances::set_enabled(&dir, &mut manifest, &kind, &path, enabled)?;
+    instances::snapshot(&dir, &mut manifest)
+}
+
+/// File versions of a Modrinth project that fit the instance.
+#[tauri::command]
+pub async fn list_modrinth_versions(
+    state: State<'_, AppState>,
+    project_id: String,
+    kind: String,
+    loader: Option<String>,
+    game_version: Option<String>,
+) -> Result<Vec<modrinth::VersionOption>> {
+    modrinth::versions(
+        &state.http,
+        &project_id,
+        &kind,
+        loader.as_deref(),
+        game_version.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn install_modrinth_version(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instance_id: String,
+    project_id: String,
+    version_id: String,
+    kind: String,
+) -> Result<ContentSnapshot> {
+    let config = state.config();
+    let (instance, dir) = instance_dir_for(&app, &state, &config, &instance_id)?;
     instances::ensure_layout(&dir)?;
-
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|_| LauncherError::Invalid("Das Paket ist kein gültiges ZIP-Archiv.".into()))?;
-    let names: Vec<String> = (0..archive.len())
-        .filter_map(|index| archive.by_index(index).ok().map(|entry| entry.name().to_string()))
-        .collect();
-    let mut imported = 0usize;
-    let mut skipped: Vec<String> = Vec::new();
-
-    if let Some(index_pos) = names.iter().position(|entry| entry.ends_with("modrinth.index.json")) {
-        let mut raw = String::new();
-        archive
-            .by_index(index_pos)
-            .map_err(|_| LauncherError::Invalid("Der Modrinth-Index fehlt.".into()))?
-            .read_to_string(&mut raw)?;
-        let index: PackIndex = serde_json::from_str(&raw)?;
-        for file in index.files {
-            let Some(target) = instances::safe_relative(&file.path) else {
-                skipped.push(file.path);
-                continue;
-            };
-            let Some(url) = file.downloads.first() else {
-                skipped.push(file.path);
-                continue;
-            };
-            let response = state.http.get(url).send().await;
-            let Ok(response) = response else {
-                skipped.push(file.path);
-                continue;
-            };
-            if !response.status().is_success() {
-                skipped.push(file.path);
-                continue;
-            }
-            let Some(bytes) = response.bytes().await.ok() else {
-                skipped.push(file.path);
-                continue;
-            };
-            let path = dir.join(target);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(path, bytes)?;
-            imported += 1;
-        }
+    if kind == "mod" && instance.mod_profile == "vanilla" {
+        return Err(LauncherError::Invalid(
+            "Vanilla kann keine Mods laden. Stelle die Instanz auf Fabric oder Forge."
+                .into(),
+        ));
     }
 
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|_| LauncherError::Invalid("Das Paket ist beschädigt.".into()))?;
-        let entry_name = entry.name().to_string();
-        let relative = entry_name
-            .strip_prefix("overrides/")
-            .unwrap_or(&entry_name)
-            .to_string();
-        let Some(relative) = instances::safe_relative(&relative) else {
-            continue;
-        };
-        if entry.unix_mode().map(|mode| mode & 0o170000 == 0o120000).unwrap_or(false) {
-            continue;
-        }
-        if entry.is_dir() {
-            std::fs::create_dir_all(dir.join(relative))?;
-            continue;
-        }
-        if relative.components().count() == 1
-            && relative.extension().and_then(|value| value.to_str()) == Some("json")
-        {
-            // Pack metadata, never game content.
-            continue;
-        }
-        let path = dir.join(relative);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut content = Vec::new();
-        entry.read_to_end(&mut content)?;
-        std::fs::write(path, content)?;
-        imported += 1;
+    let installed = modrinth::install_version(&state.http, &dir, &project_id, &version_id, &kind).await?;
+    let mut manifest = ContentManifest::load(&dir)?;
+    forget_previous(&dir, &mut manifest, &installed.project_id, &kind, &installed.path);
+    instances::upsert_entry(
+        &dir,
+        &mut manifest,
+        ContentEntry {
+            path: installed.path,
+            kind: installed.kind,
+            project_id: Some(installed.project_id),
+            title: installed.title,
+            icon_url: installed.icon_url,
+            version_number: Some(installed.version_number),
+            size: installed.size,
+            enabled: true,
+        },
+    )?;
+    instances::snapshot(&dir, &mut manifest)
+}
+
+/// CurseForge search; uses the user's API key or the public mirror.
+#[tauri::command]
+pub async fn search_curseforge(
+    state: State<'_, AppState>,
+    query: String,
+    kind: String,
+    loader: Option<String>,
+    game_version: Option<String>,
+    offset: Option<u32>,
+) -> Result<modrinth::SearchResults> {
+    let config = state.config();
+    curseforge::search(
+        &state.http,
+        config.integrations.curseforge_api_key.as_deref(),
+        &query,
+        &kind,
+        loader.as_deref(),
+        game_version.as_deref(),
+        offset.unwrap_or(0),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_curseforge_files(
+    state: State<'_, AppState>,
+    project_id: String,
+    kind: String,
+    loader: Option<String>,
+    game_version: Option<String>,
+) -> Result<Vec<curseforge::CurseFile>> {
+    let config = state.config();
+    curseforge::files(
+        &state.http,
+        config.integrations.curseforge_api_key.as_deref(),
+        &project_id,
+        &kind,
+        loader.as_deref(),
+        game_version.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn install_curseforge_content(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instance_id: String,
+    project_id: String,
+    file_id: Option<u64>,
+    kind: String,
+) -> Result<ContentSnapshot> {
+    let config = state.config();
+    let (instance, dir) = instance_dir_for(&app, &state, &config, &instance_id)?;
+    instances::ensure_layout(&dir)?;
+    if kind == "mod" && instance.mod_profile == "vanilla" {
+        return Err(LauncherError::Invalid(
+            "Vanilla kann keine Mods laden. Stelle die Instanz auf Fabric oder Forge."
+                .into(),
+        ));
     }
+
+    let installed = curseforge::install(
+        &state.http,
+        config.integrations.curseforge_api_key.as_deref(),
+        &dir,
+        &project_id,
+        file_id,
+        &kind,
+        Some(instance.mod_profile.as_str()),
+        Some(instance.version.as_str()),
+    )
+    .await?;
 
     let mut manifest = ContentManifest::load(&dir)?;
-    let snapshot = instances::snapshot(&dir, &mut manifest)?;
-    Ok(ImportOutcome {
-        imported,
-        skipped,
-        snapshot,
-    })
+    forget_previous(&dir, &mut manifest, &installed.project_id, &kind, &installed.path);
+    instances::upsert_entry(
+        &dir,
+        &mut manifest,
+        ContentEntry {
+            path: installed.path,
+            kind: installed.kind,
+            project_id: Some(installed.project_id),
+            title: installed.title,
+            icon_url: installed.icon_url,
+            version_number: Some(installed.version_number),
+            size: installed.size,
+            enabled: true,
+        },
+    )?;
+    instances::snapshot(&dir, &mut manifest)
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PackExport {
-    pub path: String,
-    pub entries: usize,
+pub struct FabricLoaderVersion {
+    pub version: String,
+    pub stable: bool,
 }
 
-/// Writes the active (or given) instance's mods/config/packs into a portable
-/// `.octopack` ZIP under `<app data>/exports` and returns its path.
+/// Loader versions Fabric offers for one Minecraft version.
 #[tauri::command]
-pub fn export_instance_pack(
-    app: AppHandle,
+pub async fn list_fabric_loaders(
     state: State<'_, AppState>,
-    instance_id: Option<String>,
-) -> Result<PackExport> {
-    use std::io::Write;
-    use tauri::Manager;
-
-    let config = state.config();
-    let id = instance_id.unwrap_or_else(|| config.active_instance_id.clone());
-    let (instance, dir) = instance_dir_for(&app, &state, &config, &id)?;
-    let export_dir = app.path().app_data_dir()?.join("exports");
-    std::fs::create_dir_all(&export_dir)?;
-    let safe_name: String = instance
-        .name
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
-                character
-            } else {
-                '-'
-            }
+    game_version: String,
+) -> Result<Vec<FabricLoaderVersion>> {
+    let response = state
+        .http
+        .get(format!(
+            "https://meta.fabricmc.net/v2/versions/loader/{game_version}"
+        ))
+        .header("User-Agent", "OctoClientLauncher/0.6.2")
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(LauncherError::Message(format!(
+            "Fabric-Loader konnten nicht geladen werden (HTTP {}).",
+            response.status().as_u16()
+        )));
+    }
+    let raw: Vec<serde_json::Value> = response.json().await?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|entry| {
+            let version = entry.pointer("/loader/version")?.as_str()?.to_string();
+            let stable = entry
+                .pointer("/loader/stable")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            Some(FabricLoaderVersion { version, stable })
         })
+        .collect())
+}
+
+/// Drops the previous files of the same project after a version switch.
+fn forget_previous(
+    dir: &std::path::Path,
+    manifest: &mut ContentManifest,
+    project_id: &str,
+    kind: &str,
+    keep: &str,
+) {
+    let stale: Vec<String> = manifest
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.project_id.as_deref() == Some(project_id)
+                && entry.kind == kind
+                && entry.path != keep
+        })
+        .map(|entry| entry.path.clone())
         .collect();
-    let file_path = export_dir.join(format!(
-        "{}-{}.octopack",
-        safe_name.trim_matches('-'),
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
-    ));
-
-    let file = std::fs::File::create(&file_path)?;
-    let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-
-    let meta = serde_json::json!({
-        "format": "octoclient-pack",
-        "version": 1,
-        "name": instance.name,
-        "minecraft": instance.version,
-        "loader": instance.mod_profile,
-        "createdAt": chrono::Utc::now().to_rfc3339(),
-    });
-    zip.start_file("octoclient-pack.json", options)?;
-    zip.write_all(serde_json::to_string_pretty(&meta)?.as_bytes())?;
-
-    let mut entries = 0usize;
-    let mut total = 0u64;
-    for folder in ["mods", "config", "resourcepacks", "shaderpacks"] {
-        let root = dir.join(folder);
-        if root.is_dir() {
-            add_pack_folder(&mut zip, &root, folder, options, &mut entries, &mut total)?;
+    for path in stale {
+        if let Some(relative) = instances::safe_relative(&path) {
+            let target = dir.join(relative);
+            if target.is_file() {
+                let _ = std::fs::remove_file(&target);
+            }
         }
+        manifest.entries.retain(|entry| entry.path != path);
     }
-    zip.finish()?;
-    Ok(PackExport {
-        path: file_path.to_string_lossy().to_string(),
-        entries,
-    })
 }
 
-fn add_pack_folder(
-    zip: &mut zip::ZipWriter<std::fs::File>,
-    root: &std::path::Path,
-    prefix: &str,
-    options: zip::write::SimpleFileOptions,
-    entries: &mut usize,
-    total: &mut u64,
-) -> Result<()> {
-    use std::io::Write;
-
-    for entry in std::fs::read_dir(root)? {
-        let entry = entry?;
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        let relative = format!("{prefix}/{name}");
-        if path.is_dir() {
-            add_pack_folder(zip, &path, &relative, options, entries, total)?;
-            continue;
-        }
-        if !path.is_file() {
-            continue;
-        }
-        let size = entry.metadata()?.len();
-        if *total + size > 300 * 1024 * 1024 {
-            continue;
-        }
-        *total += size;
-        zip.start_file(format!("overrides/{relative}"), options)?;
-        zip.write_all(&std::fs::read(&path)?)?;
-        *entries += 1;
-    }
-    Ok(())
-}

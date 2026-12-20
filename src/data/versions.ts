@@ -57,7 +57,6 @@ export const MINECRAFT_VERSIONS: MinecraftVersion[] = [
 export interface ModLoader {
   id: "vanilla" | "fabric" | "forge";
   name: string;
-  description: string;
 }
 
 /** Only these three loaders exist in the config (`modProfile`). */
@@ -65,17 +64,14 @@ export const MOD_LOADERS: ModLoader[] = [
   {
     id: "vanilla",
     name: "Vanilla",
-    description: "Unverändertes Minecraft – ohne Mods",
   },
   {
     id: "fabric",
     name: "Fabric",
-    description: "Leichtgewichtig, ideal für Mods und Performance",
   },
   {
     id: "forge",
     name: "Forge",
-    description: "Klassisch für große Modpacks und Forge-Mods",
   },
 ];
 

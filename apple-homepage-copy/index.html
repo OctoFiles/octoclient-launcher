@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Apple</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="preconnect" href="https://fonts.apple.com">
+  <style>
+    /* iOS / macOS System-Font-Annäherung an SF Pro */
+    :root{
+      --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", "Helvetica", "Arial", sans-serif;
+      --font-text: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Helvetica", "Arial", sans-serif;
+      --color-bg: #f5f5f7;
+      --color-surface: #ffffff;
+      --color-text: #1d1d1f;
+      --color-text-secondary: #6e6e73;
+      --color-link: #0071e3;
+      --color-dark: #1d1d1f;
+      --color-dark-surface: #000000;
+      --color-dark-text: #ffffff;
+      --color-dark-text-secondary: #b3b3b3;
+      --max-width: 1260px;
+      --radius-card: 36px;
+      --radius-pill: 980px;
+      --spacing-unit: 5px;
+    }
+
+    *{ box-sizing: border-box; }
+    html,body{ margin:0; padding:0; }
+    body{
+      font-family: var(--font-text);
+      color: var(--color-text);
+      background: var(--color-bg);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    a{ color: inherit; text-decoration: none; }
+    .container{ max-width: var(--max-width); margin: 0 auto; padding: 0 20px; }
+
+    /* Masthead */
+    .masthead{
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(245,245,247,0.85);
+      backdrop-filter: saturate(180%) blur(20px);
+      -webkit-backdrop-filter: saturate(180%) blur(20px);
+      border-bottom: 1px solid rgba(0,0,0,0.1);
+    }
+    .masthead-inner{
+      display: flex;
+      align-items: center;
+      height: 48px;
+      gap: 24px;
+    }
+    .logo{
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 400;
+      letter-spacing: -0.3px;
+      margin-left: 4px;
+    }
+    .nav{ flex: 1; display: flex; align-items: center; gap: 20px; overflow-x: auto; }
+    .nav a{
+      font-size: 13px;
+      white-space: nowrap;
+      color: var(--color-text);
+      border-radius: var(--radius-pill);
+      padding: 6px 6px 6px 6px;
+      transition: background-color 120ms ease;
+    }
+    .nav a:hover{ background-color: rgba(0,0,0,0.05); }
+    .nav a.store{ color: var(--color-text); font-weight: 500; }
+    .spacer{ flex: 1; }
+    .account-btn{
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 16px;
+      border-radius: var(--radius-pill);
+      background: var(--color-link);
+      color: #ffffff;
+      border: none;
+      cursor: pointer;
+      transition: background-color 120ms ease;
+    }
+    .account-btn:hover{ background: #005cad; }
+
+    .search{
+      display: none;
+      margin-left: 8px;
+      width: 14px;
+      height: 14px;
+      background: transparent;
+      border: none;
+      cursor: pointer;
+    }
+
+    /* Hero */
+    .hero{
+      text-align: center;
+      padding: 90px 0 110px;
+      background: var(--color-surface);
+    }
+    .hero-eyebrow{
+      font-family: var(--font-text);
+      font-size: 17px;
+      font-weight: 600;
+      letter-spacing: -0.25px;
+      color: var(--color-text);
+      margin-bottom: 24px;
+    }
+    .hero h1{
+      font-family: var(--font-display);
+      font-size: 84px;
+      font-weight: 700;
+      letter-spacing: -1.5px;
+      line-height: 1.05;
+      margin: 0 0 28px;
+      max-width: 980px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+    .hero p{
+      font-size: 22px;
+      line-height: 1.4;
+      color: var(--color-text);
+      max-width: 680px;
+      margin: 0 auto 40px;
+    }
+    .hero-links{
+      display: flex;
+      gap: 24px;
+      justify-content: center;
+    }
+    .hero-link{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 17px;
+      font-weight: 600;
+      border-radius: var(--radius-pill);
+      padding: 12px 24px;
+      transition: opacity 160ms ease;
+    }
+    .hero-link.primary{
+      background: var(--color-link);
+      color: #ffffff;
+    }
+    .hero-link.primary:hover{ opacity: 0.85; }
+    .hero-link.outline{
+      border: 1px solid rgba(120,120,120,0.5);
+      color: var(--color-text);
+    }
+    .hero-link.outline:hover{ opacity: 0.6; }
+    .hero-link .arrow{ font-size: 18px; color: #6e6e73; }
+
+    .hero-image{
+      margin: 64px auto 0;
+      max-width: 100%;
+      width: 1100px;
+      border-radius: var(--radius-card);
+      overflow: hidden;
+      background: linear-gradient(135deg, #e8e8ed 0%, #f5f5f7 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--color-text-secondary);
+      font-size: 15px;
+    }
+    .hero-image img{ width: 100%; height: auto; display: block; }
+
+    /* Sektion: Produktkacheln */
+    .section{
+      padding: 90px 0;
+      background: var(--color-bg);
+    }
+    .section.dark{
+      background: var(--color-dark);
+      color: var(--color-dark-text);
+    }
+    .section-head{
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 48px;
+    }
+    .section-title{
+      font-family: var(--font-display);
+      font-size: 48px;
+      font-weight: 600;
+      letter-spacing: -0.5px;
+      margin: 0;
+    }
+    .section-title.light{ color: var(--color-dark-text); }
+    .section-cta{
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--color-link);
+    }
+    .section-cta.light{ color: #ff9500; }
+
+    .products{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 48px 24px;
+    }
+    .product-tile{
+      text-align: center;
+      padding: 28px 20px 32px;
+      border-radius: 16px;
+      background: transparent;
+      transition: background-color 160ms ease;
+    }
+    .product-tile:hover{ background: rgba(120,120,120,0.06); }
+    .product-tile.dark:hover{ background: rgba(255,255,255,0.05); }
+    .product-image{
+      width: 100%;
+      max-width: 280px;
+      margin: 0 auto 20px;
+      border-radius: var(--radius-card);
+      background: #e8e8ed;
+      aspect-ratio: 1/1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--color-text-secondary);
+      font-size: 14px;
+      overflow: hidden;
+    }
+    .product-image img{ width: 100%; height: 100%; object-fit: cover; display: block; }
+    .product-title{
+      font-family: var(--font-display);
+      font-size: 28px;
+      font-weight: 600;
+      letter-spacing: -0.3px;
+      margin: 0 0 10px;
+    }
+    .product-sub{
+      font-size: 17px;
+      color: var(--color-text-secondary);
+      margin: 0 0 20px;
+    }
+    .product-links{
+      display: flex;
+      gap: 16px;
+      justify-content: center;
+    }
+    .product-link{
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--color-link);
+    }
+    .product-link.dark{ color: #ff9500; }
+
+    /* Feature-Banner (Donut-Annäherung) */
+    .feature{
+      background: var(--color-surface);
+      padding: 64px 0;
+      text-align: center;
+      border-top: 1px solid rgba(0,0,0,0.08);
+    }
+    .feature h2{
+      font-family: var(--font-display);
+      font-size: 64px;
+      font-weight: 700;
+      letter-spacing: -1px;
+      margin: 0 0 18px;
+    }
+    .feature p{
+      font-size: 21px;
+      color: var(--color-text);
+      margin: 0 0 32px;
+      max-width: 640px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+
+    /* Footer */
+    .footer{
+      background: var(--color-dark);
+      color: var(--color-dark-text-secondary);
+      padding: 64px 0 40px;
+      font-size: 13px;
+    }
+    .footer-grid{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 32px;
+      margin-bottom: 40px;
+    }
+    .footer-col h3{
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--color-dark-text);
+      margin: 0 0 16px;
+      letter-spacing: -0.2px;
+    }
+    .footer-col ul{ list-style: none; padding: 0; margin: 0; }
+    .footer-col a{
+      color: var(--color-dark-text-secondary);
+      display: block;
+      padding: 2px 0;
+    }
+    .footer-bar{
+      border-top: 1px solid rgba(255,255,255,0.15);
+      padding-top: 28px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 24px 36px;
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+    .footer-legal{ display: flex; flex-wrap: wrap; gap: 6px 18px; }
+
+    /* Responsive */
+    @media (max-width: 900px){
+      :root{ --max-width: 720px; }
+      .hero h1{ font-size: 56px; }
+      .hero p{ font-size: 19px; }
+      .section-title{ font-size: 36px; }
+      .feature h2{ font-size: 44px; }
+      .nav{ gap: 12px; }
+      .nav a{ font-size: 13px; }
+    }
+    @media (max-width: 600px){
+      .hero h1{ font-size: 40px; }
+      .hero{ padding: 60px 0 60px; }
+      .hero-image{ width: 100%; }
+      .section{ padding: 60px 0; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <div class="logo">apple</div>
+      <nav class="nav">
+        <a href="#">Store</a>
+        <a href="#">Mac</a>
+        <a href="#">iPad</a>
+        <a href="#">iPhone</a>
+        <a href="#">Watch</a>
+        <a href="#">Vision</a>
+        <a href="#">AirPods</a>
+        <a href="#">Home</a>
+        <a href="#">Entertainment</a>
+        <a href="#">Zubehör</a>
+        <a href="#">Support</a>
+      </nav>
+      <div class="spacer"></div>
+      <img class="search" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none'><circle cx='6.5' cy='6.5' r='5.5' stroke='%231d1d1f' stroke-width='1.33333'/><path d='M10.75 10.75L13 13' stroke='%231d1d1f' stroke-width='1.33333'/></svg>" alt="Suche">
+      <button class="account-btn">Konto</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- HERO -->
+    <section class="hero container">
+      <div class="hero-eyebrow">Apple Home</div>
+      <h1>Entdecke Apple Home.</h1>
+      <p>Schön. Verbunden. HomePod, HomePod mini und Apple TV bringen Sound, Entertainment und smarte Kontrolle in dein Zuhause.</p>
+      <div class="hero-links">
+        <a href="#" class="hero-link primary">Jetzt kaufen <span class="arrow">→</span></a>
+        <a href="#" class="hero-link outline">Mehr erfahren</a>
+      </div>
+      <div class="hero-image">
+        <img src="images/hero-apple-home.jpg" alt="Apple Home – Produktpräsentation" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 1100 600%22%3E%3Crect fill=%22%23e8e8ed%22 width=%221100%22 height=%22600%22/%3E%3Ctext x=%22550%22 y=%22295%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3EPlease set hero-apple-home.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';">
+      </div>
+    </section>
+
+    <!-- FEATURE BANNER -->
+    <section class="feature container">
+      <h2>Apple Intelligence.</h2>
+      <p>Ein leistungsstarker, privater KI-Assistent für dein iPhone, iPad und Mac.</p>
+      <a href="#" class="product-link" style="font-size:19px;">Jetzt erfahren →</a>
+    </section>
+
+    <!-- PRODUKTE -->
+    <section class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">Produkte</h2>
+          <a href="#" class="section-cta">Jetzt kaufen</a>
+        </div>
+        <div class="products">
+          <div class="product-tile">
+            <div class="product-image"><img src="images/product-iphone.jpg" alt="iPhone" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 280 280%22%3E%3Crect fill=%22%23e8e8ed%22 width=%22280%22 height=%22280%22/%3E%3Ctext x=%22140%22 y=%22150%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3ESet product-iphone.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title">iPhone</h3>
+            <p class="product-sub">Das leistungsstärkste iPhone der Welt.</p>
+            <div class="product-links">
+              <a href="#" class="product-link">Mehr erfahren →</a>
+              <a href="#" class="product-link">Jetzt kaufen →</a>
+            </div>
+          </div>
+
+          <div class="product-tile">
+            <div class="product-image"><img src="images/product-mac.jpg" alt="Mac" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 280 280%22%3E%3Crect fill=%22%23e8e8ed%22 width=%22280%22 height=%22280%22/%3E%3Ctext x=%22140%22 y=%22150%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3ESet product-mac.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title">Mac</h3>
+            <p class="product-sub">M1, M2, M3 — für alle Ihre Kreativprojekte.</p>
+            <div class="product-links">
+              <a href="#" class="product-link">Mehr erfahren →</a>
+              <a href="#" class="product-link">Jetzt kaufen →</a>
+            </div>
+          </div>
+
+          <div class="product-tile">
+            <div class="product-image"><img src="images/product-ipad.jpg" alt="iPad" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 280 280%22%3E%3Crect fill=%22%23e8e8ed%22 width=%22280%22 height=%22280%22/%3E%3Ctext x=%22140%22 y=%22150%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3ESet product-ipad.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title">iPad</h3>
+            <p class="product-sub">Mehr als ein Tablet. Für Arbeit und Spiel.</p>
+            <div class="product-links">
+              <a href="#" class="product-link">Mehr erfahren →</a>
+              <a href="#" class="product-link">Jetzt kaufen →</a>
+            </div>
+          </div>
+
+          <div class="product-tile">
+            <div class="product-image"><img src="images/product-watch.jpg" alt="Apple Watch" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 280 280%22%3E%3Crect fill=%22%23e8e8ed%22 width=%22280%22 height=%22280%22/%3E%3Ctext x=%22140%22 y=%22150%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3ESet product-watch.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title">Apple Watch</h3>
+            <p class="product-sub">Gesundheit, Fitness, Verbindung.</p>
+            <div class="product-links">
+              <a href="#" class="product-link">Mehr erfahren →</a>
+              <a href="#" class="product-link">Jetzt kaufen →</a>
+            </div>
+          </div>
+
+          <div class="product-tile">
+            <div class="product-image"><img src="images/product-visions.jpg" alt="Apple Vision" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 280 280%22%3E%3Crect fill=%22%23e8e8ed%22 width=%22280%22 height=%22280%22/%3E%3Ctext x=%22140%22 y=%22150%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3ESet product-visions.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title">Apple Vision</h3>
+            <p class="product-sub">Ein völlig neues Erlebnis.</p>
+            <div class="product-links">
+              <a href="#" class="product-link">Mehr erfahren →</a>
+              <a href="#" class="product-link">Jetzt kaufen →</a>
+            </div>
+          </div>
+
+          <div class="product-tile">
+            <div class="product-image"><img src="images/product-airpods.jpg" alt="AirPods" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 280 280%22%3E%3Crect fill=%22%23e8e8ed%22 width=%22280%22 height=%22280%22/%3E%3Ctext x=%22140%22 y=%22150%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3ESet product-airpods.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title">AirPods</h3>
+            <p class="product-sub">Komfortable Soundqualität, die überall begleitet.</p>
+            <div class="product-links">
+              <a href="#" class="product-link">Mehr erfahren →</a>
+              <a href="#" class="product-link">Jetzt kaufen →</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DUNKLE SEKION -->
+    <section class="section dark">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title light">Apple Watch Ultra 2</h2>
+          <a href="#" class="section-cta light">Jetzt kaufen</a>
+        </div>
+        <div class="products" style="justify-content:center;">
+          <div class="product-tile dark" style="max-width:420px; margin:0 auto;">
+            <div class="product-image" style="max-width:360px;"><img src="images/product-watch-ultra.jpg" alt="Apple Watch Ultra 2" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 360 360%22%3E%3Crect fill=%22%231d1d1f%22 width=%22360%22 height=%22360%22/%3E%3Ctext x=%22180%22 y=%22180%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%23b3b3b3%22 font-family=%22-apple-system%22%3ESet product-watch-ultra.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title" style="color:#fff;">Apple Watch Ultra 2</h3>
+            <p class="product-sub" style="color:#b3b3b3;">Der ultimative Outdoor- und Sportuhren-der neue Standard.</p>
+            <div class="product-links">
+              <a href="#" class="product-link dark">Mehr erfahren →</a>
+              <a href="#" class="product-link dark">Jetzt kaufen →</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURE BANNER 2 -->
+    <section class="feature container">
+      <h2>Apple HomeView.</h2>
+      <p>Ein neues Stück Entertainment für dein Zuhause. Jetzt erhältlich.</p>
+      <a href="#" class="product-link" style="font-size:19px;">Jetzt kaufen →</a>
+    </section>
+
+    <!-- WEITERE SEKION: ENTERTAINMENT -->
+    <section class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 class="section-title">Entertainment</h2>
+          <a href="#" class="section-cta">Mehr erfahren</a>
+        </div>
+        <div class="products">
+          <div class="product-tile">
+            <div class="product-image"><img src="images/product-apple-tv.jpg" alt="Apple TV 4K" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 280 280%22%3E%3Crect fill=%22%23e8e8ed%22 width=%22280%22 height=%22280%22/%3E%3Ctext x=%22140%22 y=%22150%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3ESet product-apple-tv.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title">Apple TV 4K</h3>
+            <p class="product-sub">Das ultimative Kinoerlebnis.</p>
+            <div class="product-links">
+              <a href="#" class="product-link">Mehr erfahren →</a>
+              <a href="#" class="product-link">Jetzt kaufen →</a>
+            </div>
+          </div>
+          <div class="product-tile">
+            <div class="product-image"><img src="images/product-homepod.jpg" alt="HomePod" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 280 280%22%3E%3Crect fill=%22%23e8e8ed%22 width=%22280%22 height=%22280%22/%3E%3Ctext x=%22140%22 y=%22150%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3ESet product-homepod.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title">HomePod</h3>
+            <p class="product-sub">Immersiver Hi-Fi-Klang. Jeder Ton ein Erlebnis.</p>
+            <div class="product-links">
+              <a href="#" class="product-link">Mehr erfahren →</a>
+              <a href="#" class="product-link">Jetzt kaufen →</a>
+            </div>
+          </div>
+          <div class="product-tile">
+            <div class="product-image"><img src="images/product-homepod-mini.jpg" alt="HomePod mini" onerror="this.src='data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 280 280%22%3E%3Crect fill=%22%23e8e8ed%22 width=%22280%22 height=%22280%22/%3E%3Ctext x=%22140%22 y=%22150%22 text-anchor=%22middle%22 font-size=%2220%22 fill=%22%236e6e73%22 font-family=%22-apple-system%22%3ESet product-homepod-mini.jpg%3C/text%3E%3C/svg%3E'; this.style.cursor='unset'; this.style.color='unset';"></div>
+            <h3 class="product-title">HomePod mini</h3>
+            <p class="product-sub">Raumfüllender Sound in einem kompakten Design.</p>
+            <div class="product-links">
+              <a href="#" class="product-link">Mehr erfahren →</a>
+              <a href="#" class="product-link">Jetzt kaufen →</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-col">
+          <h3>Shop und Lernen</h3>
+          <ul>
+            <li><a href="#">Apple Store</a></li>
+            <li><a href="#">Mac</a></li>
+            <li><a href="#">iPad</a></li>
+            <li><a href="#">iPhone</a></li>
+            <li><a href="#">Watch</a></li>
+            <li><a href="#">Vision</a></li>
+            <li><a href="#">AirPods</a></li>
+            <li><a href="#">Home</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Dienstleistungen</h3>
+          <ul>
+            <li><a href="#">Apple Music</a></li>
+            <li><a href="#">Apple TV+</a></li>
+            <li><a href="#">Apple Arcade</a></li>
+            <li><a href="#">iCloud</a></li>
+            <li><a href="#">Apple One</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Konto</h3>
+          <ul>
+            <li><a href="#">Konto einloggen</a></li>
+            <li><a href="#">Apple Card</a></li>
+            <li><a href="#">Apple Pay</a></li>
+            <li><a href="#">Apple Prenda</a></li>
+            <li><a href="#">Unterstützung</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Über Apple</h3>
+          <ul>
+            <li><a href="#">Über uns</a></li>
+            <li><a href="#">Karriere</a></li>
+            <li><a href="#">Presse</a></li>
+            <li><a href="#">Bildung</a></li>
+            <li><a href="#">Ereignisse</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bar">
+        <ul class="footer-legal">
+          <li><a href="#">Datenschutzerklärung</a></li>
+          <li><a href="#">Nutzungsbedingungen</a></li>
+          <li><a href="#">Lieferung und Rückgabe</a></li>
+          <li><a href="#">Schriftliche Rückerstattung</a></li>
+          <li><a href="#">Zugänglichkeit</a></li>
+          <li><a href="#">Kalte Wüste</a></li>
+          <li><a href="#">Kontakt</a></li>
+        </ul>
+        <div>© 2026 Apple Inc. Alle Rechte vorbehalten.</div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>

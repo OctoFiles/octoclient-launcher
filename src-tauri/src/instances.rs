@@ -31,6 +31,8 @@ pub struct ContentEntry {
     pub icon_url: Option<String>,
     pub version_number: Option<String>,
     pub size: u64,
+    /// `false` while the file is parked with the `.disabled` suffix.
+    pub enabled: bool,
 }
 
 impl Default for ContentEntry {
@@ -43,8 +45,17 @@ impl Default for ContentEntry {
             icon_url: None,
             version_number: None,
             size: 0,
+            enabled: true,
         }
     }
+}
+
+/// Suffix used to switch a file off without deleting it. Minecraft only loads
+/// `.jar`/`.zip` content, so a renamed file is simply ignored by the game.
+pub const DISABLED_SUFFIX: &str = ".disabled";
+
+fn base_path(path: &str) -> &str {
+    path.strip_suffix(DISABLED_SUFFIX).unwrap_or(path)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,30 +188,73 @@ pub fn record_pack(
 /// Lists installed content: manifest entries plus files dropped in manually.
 pub fn snapshot(dir: &Path, manifest: &mut ContentManifest) -> Result<ContentSnapshot> {
     ensure_layout(dir)?;
-    manifest.entries.retain(|entry| dir.join(&entry.path).exists());
+
+    // Manifests written before this fix could collect one entry per launch for a
+    // file that was switched off: the disk name carried the `.disabled` suffix
+    // and never matched its own entry, so it was appended again every time.
+    let mut unique: Vec<ContentEntry> = Vec::with_capacity(manifest.entries.len());
+    for entry in manifest.entries.drain(..) {
+        if !unique.iter().any(|existing| existing.path == entry.path) {
+            unique.push(entry);
+        }
+    }
+    manifest.entries = unique;
+
+    manifest.entries.retain(|entry| {
+        dir.join(&entry.path).exists()
+            || dir
+                .join(format!("{}{}", base_path(&entry.path), DISABLED_SUFFIX))
+                .exists()
+    });
 
     for (folder, kind) in CONTENT_FOLDERS {
         let Ok(read_dir) = std::fs::read_dir(dir.join(folder)) else {
             continue;
         };
-        for item in read_dir.flatten() {
-            let Ok(metadata) = item.metadata() else {
-                continue;
-            };
-            let name = item.file_name().to_string_lossy().to_string();
-            let relative = format!("{folder}/{name}");
-            if manifest.entries.iter().any(|entry| entry.path == relative) {
-                continue;
+        // The files on disk are authoritative. An entry is matched by its name
+        // without the suffix, so switching a file off keeps its metadata instead
+        // of adding a second entry for the same file.
+        let mut files: Vec<(String, String, bool, u64)> = read_dir
+            .flatten()
+            .filter_map(|item| {
+                let metadata = item.metadata().ok()?;
+                let name = item.file_name().to_string_lossy().to_string();
+                let enabled = !name.ends_with(DISABLED_SUFFIX);
+                let size = if metadata.is_file() { metadata.len() } else { 0 };
+                Some((format!("{folder}/{name}"), name, enabled, size))
+            })
+            .collect();
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let mut claimed: Vec<usize> = Vec::new();
+        for (relative, name, enabled, size) in files {
+            let found = manifest
+                .entries
+                .iter()
+                .enumerate()
+                .position(|(index, entry)| {
+                    !claimed.contains(&index)
+                        && base_path(&entry.path) == base_path(&relative)
+                });
+            match found {
+                Some(index) => {
+                    claimed.push(index);
+                    let entry = &mut manifest.entries[index];
+                    entry.path = relative;
+                    entry.kind = kind.to_string();
+                    entry.enabled = enabled;
+                }
+                None => manifest.entries.push(ContentEntry {
+                    path: relative,
+                    kind: kind.to_string(),
+                    project_id: None,
+                    title: base_path(&name).to_string(),
+                    icon_url: None,
+                    version_number: None,
+                    size,
+                    enabled,
+                }),
             }
-            manifest.entries.push(ContentEntry {
-                path: relative,
-                kind: kind.to_string(),
-                project_id: None,
-                title: name,
-                icon_url: None,
-                version_number: None,
-                size: if metadata.is_file() { metadata.len() } else { 0 },
-            });
         }
     }
 
@@ -210,6 +264,7 @@ pub fn snapshot(dir: &Path, manifest: &mut ContentManifest) -> Result<ContentSna
     entries.sort_by(|left, right| {
         left.kind
             .cmp(&right.kind)
+            .then_with(|| right.enabled.cmp(&left.enabled))
             .then_with(|| left.title.to_lowercase().cmp(&right.title.to_lowercase()))
     });
 
@@ -297,6 +352,7 @@ pub fn import_files(
                 icon_url: None,
                 version_number: None,
                 size,
+                enabled: true,
             },
         )?;
         imported += 1;
@@ -325,6 +381,65 @@ fn sanitize_file_name(name: &str) -> String {
     } else {
         trimmed
     }
+}
+
+/// Renames a content file so the game stops loading it, or puts it back.
+/// Nothing is deleted; the manifest keeps the Modrinth project id.
+pub fn set_enabled(
+    dir: &Path,
+    manifest: &mut ContentManifest,
+    kind: &str,
+    path: &str,
+    enabled: bool,
+) -> Result<()> {
+    let folder = folder_for(kind)
+        .ok_or_else(|| LauncherError::Invalid(format!("Unbekannter Inhaltstyp: {kind}")))?;
+    let entry = manifest
+        .entries
+        .iter()
+        .find(|entry| entry.path == path)
+        .cloned()
+        .ok_or_else(|| LauncherError::Invalid("Der Eintrag ist nicht mehr vorhanden.".into()))?;
+    let relative = safe_relative(&entry.path)
+        .ok_or_else(|| LauncherError::Invalid("Ungültiger Dateipfad.".into()))?;
+    if !relative.starts_with(folder) {
+        return Err(LauncherError::Invalid(
+            "Die Datei liegt nicht im passenden Inhaltsordner.".into(),
+        ));
+    }
+    let source = dir.join(&relative);
+    if !source.is_file() {
+        return Err(LauncherError::Message(
+            "Die Datei wurde auf der Festplatte nicht gefunden.".into(),
+        ));
+    }
+
+    let next_path = if enabled {
+        base_path(&entry.path).to_string()
+    } else {
+        format!("{}{}", base_path(&entry.path), DISABLED_SUFFIX)
+    };
+    if next_path != entry.path {
+        let target_relative = safe_relative(&next_path)
+            .ok_or_else(|| LauncherError::Invalid("Ungültiger Dateipfad.".into()))?;
+        let target = dir.join(target_relative);
+        if target.exists() {
+            return Err(LauncherError::Invalid(
+                "Es gibt bereits eine Datei mit diesem Namen.".into(),
+            ));
+        }
+        std::fs::rename(&source, &target)?;
+    }
+
+    if let Some(found) = manifest
+        .entries
+        .iter_mut()
+        .find(|candidate| candidate.path == path)
+    {
+        found.path = next_path;
+        found.enabled = enabled;
+    }
+    manifest.save(dir)
 }
 
 pub fn remove_content(
@@ -441,6 +556,48 @@ mod tests {
         .expect("reject mod as shader");
         assert_eq!(imported, 0);
         assert_eq!(skipped.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lists_a_disabled_file_once_and_keeps_it_disabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "frost-disabled-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        ensure_layout(&dir).expect("layout");
+        std::fs::write(dir.join("mods/Sodium Fix.jar.disabled"), b"jar").expect("mod");
+
+        // Several snapshots in a row: one entry per file, nothing piled up.
+        let mut manifest = ContentManifest::default();
+        for _ in 0..3 {
+            let snapshot = snapshot(&dir, &mut manifest).expect("snapshot");
+            let mods: Vec<&ContentEntry> = snapshot
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == "mod")
+                .collect();
+            assert_eq!(mods.len(), 1, "duplicate entries: {mods:#?}");
+            assert_eq!(mods[0].path, "mods/Sodium Fix.jar.disabled");
+            assert!(!mods[0].enabled);
+            assert_eq!(mods[0].title, "Sodium Fix.jar");
+        }
+
+        // Switching it back on reuses the same entry.
+        set_enabled(&dir, &mut manifest, "mod", "mods/Sodium Fix.jar.disabled", true)
+            .expect("enable");
+        let snapshot = snapshot(&dir, &mut manifest).expect("snapshot");
+        let mods: Vec<&ContentEntry> = snapshot
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == "mod")
+            .collect();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].path, "mods/Sodium Fix.jar");
+        assert!(mods[0].enabled);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

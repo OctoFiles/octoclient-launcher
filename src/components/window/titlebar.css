@@ -45,14 +45,18 @@
 }
 
 .brand__mark {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   display: grid;
   place-items: center;
-  border-radius: var(--radius-sm);
-  color: #04121a;
-  background: linear-gradient(140deg, #a5f3fc, var(--accent) 55%, #60a5fa);
-  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--accent) 65%, transparent);
+}
+
+.brand__mark img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 4px 10px rgba(220, 38, 38, 0.35));
 }
 
 .brand__text {

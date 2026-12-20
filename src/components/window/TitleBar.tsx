@@ -1,9 +1,9 @@
 import { Maximize2, Minus, PanelsTopLeft, UserRound, X } from "lucide-react";
 import { useState } from "react";
 
+import { profileSkinSource } from "../../lib/skin-source";
 import { closeWindow, minimizeWindow, toggleMaximize } from "../../lib/window";
 import { useLauncher } from "../../state/LauncherProvider";
-import { OctoMark } from "../brand/OctoMark";
 import { SkinHead } from "../ui/SkinHead";
 import "./titlebar.css";
 
@@ -29,7 +29,7 @@ export function TitleBar({ onOpenAuth }: TitleBarProps) {
       <div className="titlebar__content">
         <div className="brand">
           <span className="brand__mark">
-            <OctoMark size={17} />
+            <img src="/logo.png" alt="" width={24} height={24} draggable={false} />
           </span>
           <span className="brand__text">
             OCTO<span>CLIENT</span>
@@ -43,7 +43,7 @@ export function TitleBar({ onOpenAuth }: TitleBarProps) {
           {account ? (
             <SkinHead
               skinId={config.profile.skinId}
-              skinDataUrlSrc={config.profile.customSkinDataUrl ?? account.skinDataUrl}
+              skinDataUrlSrc={profileSkinSource(config.profile, account).dataUrl}
               size={26}
             />
           ) : (

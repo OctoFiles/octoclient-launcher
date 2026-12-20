@@ -26,6 +26,10 @@ pub struct LauncherConfig {
     pub appearance: AppearanceSettings,
     pub system: SystemSettings,
     pub integrations: IntegrationSettings,
+    /// Free-form widgets the user placed on the Play screen.
+    pub play_widgets: Vec<PlayWidget>,
+    /// Look of those widgets (colour, font, size).
+    pub play_widget_style: PlayWidgetStyle,
 }
 
 impl Default for LauncherConfig {
@@ -42,6 +46,8 @@ impl Default for LauncherConfig {
             appearance: AppearanceSettings::default(),
             system: SystemSettings::default(),
             integrations: IntegrationSettings::default(),
+            play_widgets: Vec::new(),
+            play_widget_style: PlayWidgetStyle::default(),
         }
     }
 }
@@ -126,8 +132,11 @@ impl LauncherConfig {
             "bahnschrift" | "georgia" | "mono" | "pixel" => self.appearance.font_family.clone(),
             _ => "standard".into(),
         };
+        // Falls back to the launcher's own app, so presence works out of the box;
+        // a custom id entered in the settings still wins.
         self.discord.app_id = clean_optional(self.discord.app_id)
-            .filter(|value| value.chars().all(|character| character.is_ascii_digit()));
+            .filter(|value| value.chars().all(|character| character.is_ascii_digit()))
+            .or_else(|| Some(DEFAULT_DISCORD_APP_ID.to_string()));
         self.appearance.background_color =
             normalize_color(self.appearance.background_color, "#070d18");
         self.appearance.background_image = self.appearance.background_image.and_then(|value| {
@@ -145,6 +154,23 @@ impl LauncherConfig {
 
         self.integrations.ms_client_id = clean_optional(self.integrations.ms_client_id);
         self.integrations.news_feed_url = clean_optional(self.integrations.news_feed_url);
+        self.integrations.curseforge_api_key = clean_optional(self.integrations.curseforge_api_key)
+            .map(|value| value.chars().take(120).collect());
+        self.play_widget_style.accent = normalize_color(self.play_widget_style.accent, "#6ee7f9");
+        self.play_widget_style.background =
+            normalize_color(self.play_widget_style.background, "#0b1523");
+        self.play_widget_style.text_color =
+            normalize_color(self.play_widget_style.text_color, "#f3f8ff");
+        self.play_widget_style.opacity = self.play_widget_style.opacity.clamp(20, 100);
+        self.play_widget_style.font_size = self.play_widget_style.font_size.clamp(10, 18);
+        self.play_widget_style.corner_radius = self.play_widget_style.corner_radius.min(28);
+        self.play_widget_style.font_family = match self.play_widget_style.font_family.as_str() {
+            "bahnschrift" | "georgia" | "mono" | "pixel" => {
+                self.play_widget_style.font_family.clone()
+            }
+            _ => "standard".into(),
+        };
+        self.normalize_play_widgets();
 
         self
     }
@@ -166,6 +192,8 @@ impl LauncherConfig {
                 name: clean_required(instance.name, "Instanz"),
                 version: clean_required(instance.version, "1.21.10"),
                 mod_profile: normalize_loader(clean_required(instance.mod_profile, "vanilla")),
+                loader_version: clean_optional(instance.loader_version)
+                    .map(|value| value.chars().take(32).collect()),
                 favorite: instance.favorite,
                 directory: clean_optional(instance.directory),
             });
@@ -210,6 +238,28 @@ impl LauncherConfig {
         }
 
         self.instances = cleaned;
+    }
+
+    /// Keeps the Play-screen layout to known widget kinds and inside the view.
+    fn normalize_play_widgets(&mut self) {
+        self.play_widgets.truncate(12);
+        let mut seen = std::collections::HashSet::new();
+        self.play_widgets.retain_mut(|widget| {
+            if !matches!(widget.kind.as_str(), "friends" | "news" | "instances" | "skins") {
+                return false;
+            }
+            let id = widget.id.trim().chars().take(40).collect::<String>();
+            if id.is_empty() || !seen.insert(id.clone()) {
+                return false;
+            }
+            widget.id = id;
+            if !widget.x.is_finite() || !widget.y.is_finite() {
+                return false;
+            }
+            widget.x = widget.x.clamp(0.0, 100.0);
+            widget.y = widget.y.clamp(0.0, 100.0);
+            true
+        });
     }
 }
 
@@ -287,6 +337,12 @@ pub struct ProfileSelection {
     /// Custom skin PNG as data URL, loaded from a name, UUID or local file.
     /// Takes precedence over the Microsoft account skin in the preview.
     pub custom_skin_data_url: Option<String>,
+    /// Show the Microsoft account skin. `None` keeps the old behaviour (the
+    /// account skin wins); picking a bundled skin stores `false`.
+    pub use_account_skin: Option<bool>,
+    /// Character size in the party stage, 1.0 = normal. Published with the
+    /// loadout so the whole party sees the same scale.
+    pub player_scale: f32,
     /// Skins loaded from a name, UUID or file, newest first.
     pub custom_skins: Vec<CustomSkin>,
 }
@@ -323,6 +379,8 @@ pub struct Instance {
     pub version: String,
     /// Loader: `vanilla`, `fabric` or `forge`.
     pub mod_profile: String,
+    /// Pinned Fabric loader version; `None` uses the newest stable loader.
+    pub loader_version: Option<String>,
     /// Favourites are offered in the Play screen's instance switcher.
     pub favorite: bool,
     /// Optional custom game directory. Empty = per-instance folder (or the
@@ -337,8 +395,31 @@ impl Default for Instance {
             name: "Vanilla 1.21.10".into(),
             version: "1.21.10".into(),
             mod_profile: "vanilla".into(),
+            loader_version: None,
             favorite: true,
             directory: None,
+        }
+    }
+}
+
+/// One widget on the Play screen, positioned in percent of the view.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlayWidget {
+    pub id: String,
+    /// `friends`, `news`, `instances` or `skins`.
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for PlayWidget {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: String::new(),
+            x: 6.0,
+            y: 6.0,
         }
     }
 }
@@ -358,6 +439,8 @@ impl Default for ProfileSelection {
             shield_id: "none".into(),
             cosmetic_selection: Vec::new(),
             custom_skin_data_url: None,
+            use_account_skin: None,
+            player_scale: 1.0,
             custom_skins: Vec::new(),
         }
     }
@@ -428,16 +511,21 @@ impl Default for LaunchSettings {
 pub struct DiscordSettings {
     pub enabled: bool,
     pub show_server: bool,
-    /// Discord application id for Rich Presence; `None` disables the IPC.
+    /// Discord application id for Rich Presence; `None` falls back to
+    /// [`DEFAULT_DISCORD_APP_ID`].
     pub app_id: Option<String>,
 }
+
+/// The launcher's own Discord application ("OctoClient"). Discord shows the
+/// application name, so this is the label friends see while the launcher runs.
+pub const DEFAULT_DISCORD_APP_ID: &str = "1579957954944311360";
 
 impl Default for DiscordSettings {
     fn default() -> Self {
         Self {
             enabled: true,
             show_server: true,
-            app_id: None,
+            app_id: Some(DEFAULT_DISCORD_APP_ID.to_string()),
         }
     }
 }
@@ -448,6 +536,8 @@ pub struct AppearanceSettings {
     pub performance: PerformanceMode,
     pub reduce_motion: bool,
     pub show_particles: bool,
+    /// Short interface sounds on clicks and toggles.
+    pub sounds: bool,
     pub accent: String,
     /// Global corner radius in px; 0 = square, 28 = very round.
     pub corner_radius: u32,
@@ -472,6 +562,7 @@ impl Default for AppearanceSettings {
             performance: PerformanceMode::Balanced,
             reduce_motion: false,
             show_particles: true,
+            sounds: true,
             accent: "#6ee7f9".into(),
             corner_radius: 16,
             background_color: "#070d18".into(),
@@ -481,6 +572,41 @@ impl Default for AppearanceSettings {
             tile_opacity: 0,
             text_color: "#f3f8ff".into(),
             font_family: "standard".into(),
+        }
+    }
+}
+
+/// Look of the Play-screen widgets. Separate from `AppearanceSettings` so the
+/// widgets can stand out (or blend in) without touching the rest of the UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PlayWidgetStyle {
+    /// Accent for icons, the widget bar and hovers.
+    pub accent: String,
+    /// Panel colour behind the widget content.
+    pub background: String,
+    /// Panel opacity in percent, 20-100.
+    pub opacity: u32,
+    /// Colour of the widget text.
+    pub text_color: String,
+    /// Font preset id, same list as the global font setting.
+    pub font_family: String,
+    /// Base font size in px, 10-18.
+    pub font_size: u32,
+    /// Corner radius in px, 0-28.
+    pub corner_radius: u32,
+}
+
+impl Default for PlayWidgetStyle {
+    fn default() -> Self {
+        Self {
+            accent: "#6ee7f9".into(),
+            background: "#0b1523".into(),
+            opacity: 88,
+            text_color: "#f3f8ff".into(),
+            font_family: "standard".into(),
+            font_size: 12,
+            corner_radius: 14,
         }
     }
 }
@@ -539,6 +665,8 @@ pub struct IntegrationSettings {
     pub ms_client_id: Option<String>,
     /// HTTPS URL returning the remote news feed (JSON).
     pub news_feed_url: Option<String>,
+    /// Optional CurseForge key; without one the public proxy is used.
+    pub curseforge_api_key: Option<String>,
 }
 
 impl Default for IntegrationSettings {
@@ -546,6 +674,7 @@ impl Default for IntegrationSettings {
         Self {
             ms_client_id: None,
             news_feed_url: None,
+            curseforge_api_key: None,
         }
     }
 }

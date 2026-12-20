@@ -18,15 +18,18 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEv
 
 import { Button } from "../../components/ui/Button";
 import { Segmented } from "../../components/ui/Segmented";
-import { errorMessage } from "../../lib/bridge";
+import { errorMessage, listenEvent } from "../../lib/bridge";
 import {
   friendsApi,
   type ChatMessage,
+  type GifItem,
   type FriendStatus,
   type FriendView,
   type FriendsSnapshot,
   type GroupView,
 } from "../../lib/friends";
+import type { ChatToastTarget } from "../../state/LauncherProvider";
+import { PartyPanel } from "./PartyPanel";
 import "./friends.css";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -66,6 +69,7 @@ function formatTime(value: string): string {
 function isMedia(message: ChatMessage): boolean {
   const body = message.body.trim();
   return (
+    Boolean(message.mediaUrl) ||
     message.kind === "gif" ||
     message.kind === "image" ||
     MEDIA_RE.test(body) ||
@@ -73,11 +77,18 @@ function isMedia(message: ChatMessage): boolean {
   );
 }
 
+interface FriendsViewProps {
+  /** Conversation a message toast wants to open. */
+  chatRequest?: ChatToastTarget | null;
+  /** Called once the request was handled, so it is not repeated. */
+  onChatOpened?: () => void;
+}
+
 /**
  * Friends tab: the account name is claimed on the shared OctoClient server on
  * first use, so adding a player by name and chatting needs no configuration.
  */
-export function FriendsView() {
+export function FriendsView({ chatRequest = null, onChatOpened }: FriendsViewProps = {}) {
   const [snapshot, setSnapshot] = useState<FriendsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -95,11 +106,16 @@ export function FriendsView() {
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [gifOpen, setGifOpen] = useState(false);
   const [gifUrl, setGifUrl] = useState("");
+  const [gifQuery, setGifQuery] = useState("");
+  const [gifResults, setGifResults] = useState<GifItem[]>([]);
+  const [gifLoading, setGifLoading] = useState(false);
+  const [gifError, setGifError] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: number; body: string } | null>(null);
   const [groupForm, setGroupForm] = useState(false);
   const [groupName, setGroupName] = useState("");
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const typingSentAt = useRef(0);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -125,7 +141,7 @@ export function FriendsView() {
 
   // Heartbeat so the status dot of the other side stays honest.
   useEffect(() => {
-    const timer = window.setInterval(() => void refresh(true), 8_000);
+    const timer = window.setInterval(() => void refresh(true), 20_000);
     return () => window.clearInterval(timer);
   }, [refresh]);
 
@@ -185,6 +201,32 @@ export function FriendsView() {
     [loadThread],
   );
 
+  // A message toast on another page asks for this conversation; opening it and
+  // focusing the composer is all it takes to reply straight away.
+  useEffect(() => {
+    if (!chatRequest) return;
+    let cancelled = false;
+    const open = async () => {
+      if (chatRequest.kind === "friend") {
+        await openChat(chatRequest.uuid);
+      } else {
+        const list = snapshot?.groups ?? (await friendsApi.groups().catch(() => []));
+        const group = list.find((entry) => entry.id === chatRequest.id);
+        if (group) await openGroup(group);
+        else setError("Dieser Gruppenchat existiert nicht mehr.");
+      }
+      if (cancelled) return;
+      onChatOpened?.();
+      // The composer only exists once a conversation is selected.
+      window.setTimeout(() => inputRef.current?.focus(), 80);
+    };
+    void open();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatRequest]);
+
   // Live polling while a conversation is open.
   useEffect(() => {
     if (!target) return;
@@ -193,12 +235,30 @@ export function FriendsView() {
       void loadThread(target).catch((err) => {
         if (!cancelled) setError(errorMessage(err));
       });
-    }, 3_000);
+    }, 15_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
   }, [target, loadThread]);
+
+  // The worker pushes an event for every new message. Polling above is only the
+  // fallback for a dropped socket, so the chat updates instantly in practice.
+  useEffect(() => {
+    let active = true;
+    let dispose: (() => void) | undefined;
+    void listenEvent("friends://event", () => {
+      void refresh(true);
+      if (target) void loadThread(target).catch(() => undefined);
+    }).then((cleanup) => {
+      if (active) dispose = cleanup;
+      else cleanup();
+    });
+    return () => {
+      active = false;
+      dispose?.();
+    };
+  }, [refresh, target, loadThread]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
@@ -258,11 +318,9 @@ export function FriendsView() {
     }
   }
 
-  async function sendMessage(event: FormEvent) {
-    event.preventDefault();
-    if (!target) return;
-    const text = attachment ?? draft.trim();
-    if (!text) return;
+  /** Sends one payload (text, attachment data URL or GIF link) to the open chat. */
+  async function sendPayload(text: string) {
+    if (!target || !text) return;
     setSending(true);
     try {
       if (target.kind === "friend") {
@@ -279,6 +337,26 @@ export function FriendsView() {
       setError(errorMessage(err));
     } finally {
       setSending(false);
+    }
+  }
+
+  async function sendMessage(event: FormEvent) {
+    event.preventDefault();
+    await sendPayload(attachment ?? draft.trim());
+  }
+
+  /** Trending GIFs (empty query) or search results from KLIPY. */
+  async function loadGifs(query: string) {
+    setGifLoading(true);
+    try {
+      const items = await friendsApi.gifSearch(query);
+      setGifResults(items);
+      setGifError(items.length === 0 ? "Keine GIFs gefunden." : null);
+    } catch (err) {
+      setGifResults([]);
+      setGifError(errorMessage(err));
+    } finally {
+      setGifLoading(false);
     }
   }
 
@@ -362,6 +440,8 @@ export function FriendsView() {
 
   const friends = snapshot?.friends ?? [];
   const groups = snapshot?.groups ?? [];
+  // The group called "Party" is the party: invite, show skins and cosmetics.
+  const party = groups.find((group) => group.name.trim().toLowerCase() === "party") ?? null;
   const incoming = snapshot?.incoming ?? [];
   const activeFriend =
     target?.kind === "friend"
@@ -378,11 +458,6 @@ export function FriendsView() {
       <header className="friends__head">
         <div>
           <h1 className="friends__title">Freunde</h1>
-          <p className="friends__sub">
-            {snapshot
-              ? `${snapshot.me.name} · ${snapshot.server.replace(/^https?:\/\//, "")}`
-              : "Verbindung zum Freundes-Server…"}
-          </p>
         </div>
         <div className="friends__head-tools">
           <Segmented<FriendStatus>
@@ -428,6 +503,16 @@ export function FriendsView() {
           Anfrage senden
         </Button>
       </form>
+
+      {party && snapshot ? (
+        <PartyPanel
+          party={party}
+          friends={friends}
+          me={snapshot.me}
+          onChanged={() => void refresh(true)}
+          onOpenChat={(group) => void openGroup(group)}
+        />
+      ) : null}
 
       <div className={target ? "friends__grid" : "friends__grid friends__grid--solo"}>
         <div className="friends__panel">
@@ -511,6 +596,20 @@ export function FriendsView() {
 
           <div className="friends__group-head">
             <h2>Gruppen</h2>
+            {!party ? (
+              <button
+                type="button"
+                className="friends__icon-btn"
+                title="Party starten"
+                aria-label="Party starten"
+                onClick={() => {
+                  setGroupName("Party");
+                  setGroupForm(true);
+                }}
+              >
+                <Users size={15} />
+              </button>
+            ) : null}
             <button
               type="button"
               className="friends__icon-btn"
@@ -694,7 +793,7 @@ export function FriendsView() {
                       ) : media ? (
                         <img
                           className="friends__gif"
-                          src={message.body.trim()}
+                          src={message.mediaUrl ?? message.body.trim()}
                           alt={message.kind === "gif" ? "GIF" : "Bild"}
                           loading="lazy"
                         />
@@ -707,7 +806,7 @@ export function FriendsView() {
                         {message.edited ? <em>bearbeitet</em> : null}
                       </span>
 
-                      {mine && !isEditing && message.kind !== "gif" && !message.body.startsWith("data:") ? (
+                      {mine && !isEditing && !message.mediaUrl && message.kind !== "gif" && !message.body.startsWith("data:") ? (
                         <span className="friends__bubble-actions">
                           <button
                             type="button"
@@ -730,7 +829,7 @@ export function FriendsView() {
                         </span>
                       ) : null}
 
-                      {mine && !isEditing && (message.kind === "gif" || message.body.startsWith("data:")) ? (
+                      {mine && !isEditing && (message.mediaUrl || message.kind === "gif" || message.body.startsWith("data:")) ? (
                         <span className="friends__bubble-actions">
                           <button
                             type="button"
@@ -770,6 +869,41 @@ export function FriendsView() {
 
             {gifOpen ? (
               <div className="friends__gif-form">
+                <form
+                  className="friends__gif-search"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void loadGifs(gifQuery);
+                  }}
+                >
+                  <input
+                    className="friends__input"
+                    value={gifQuery}
+                    onChange={(event) => setGifQuery(event.target.value)}
+                    placeholder="GIF suchen (z. B. lachen)"
+                    aria-label="GIF-Suche"
+                    spellCheck={false}
+                  />
+                  <Button variant="secondary" size="sm" type="submit" loading={gifLoading}>
+                    Suchen
+                  </Button>
+                </form>
+                {gifError ? <p className="friends__gif-hint">{gifError}</p> : null}
+                <div className="friends__gif-grid">
+                  {gifResults.map((item) => (
+                    <button
+                      key={item.id || item.url}
+                      type="button"
+                      className="friends__gif-item"
+                      title={item.title}
+                      disabled={sending}
+                      onClick={() => void sendPayload(item.url)}
+                    >
+                      <img src={item.preview} alt={item.title} loading="lazy" />
+                    </button>
+                  ))}
+                </div>
+                <p className="friends__gif-hint friends__gif-brand">GIFs von KLIPY</p>
                 <form
                   className="friends__gif-url"
                   onSubmit={(event) => {
@@ -844,13 +978,16 @@ export function FriendsView() {
                 title="GIF senden"
                 aria-label="GIF senden"
                 onClick={() => {
-                  setGifOpen((open) => !open);
+                  const open = !gifOpen;
+                  setGifOpen(open);
                   setEmojiOpen(false);
+                  if (open && gifResults.length === 0 && !gifLoading) void loadGifs("");
                 }}
               >
                 <Film size={16} />
               </button>
               <input
+                ref={inputRef}
                 className="friends__input"
                 value={attachment ? "" : draft}
                 onChange={(event) => announceTyping(event.target.value)}

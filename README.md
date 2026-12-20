@@ -10,11 +10,34 @@ Kein Shop und keine Dummy-Accounts: Konten starten leer.
 | Tool | Version |
 | --- | --- |
 | Node.js + npm | ≥ 20 (getestet mit 26.13) |
-| Rust | stable, MSVC-Toolchain |
-| Visual Studio Build Tools | „Desktop development with C++“ (Linker) |
-| WebView2 | auf Windows 10/11 vorinstalliert |
+| Rust | stable (MSVC-Toolchain unter Windows, gcc/clang unter Linux) |
+| Visual Studio Build Tools | Windows: „Desktop development with C++“ (Linker) |
+| WebView2 | Windows: auf Windows 10/11 vorinstalliert |
+| WebKitGTK 4.1 + GTK 3 | Linux: siehe Systempakete unten |
 
 Die Tauri-CLI liegt als devDependency im Projekt – eine globale Installation ist nicht nötig.
+
+### Systempakete unter Linux
+
+**Nobara / Fedora**
+
+```bash
+sudo dnf install webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel \
+  librsvg2-devel dbus-devel openssl-devel patchelf file
+sudo dnf group install "C Development Tools and Libraries"
+```
+
+**CachyOS / Arch**
+
+```bash
+sudo pacman -S --needed base-devel pkgconf webkit2gtk-4.1 gtk3 \
+  libappindicator-gtk3 librsvg dbus openssl patchelf
+```
+
+Rust kommt entweder vom Distro-Paket (`sudo dnf install rust cargo` bzw.
+`sudo pacman -S rust`) oder über rustup. `dbus-devel`/`dbus` wird nur zum Bauen
+gebraucht: die Sitzung liegt unter Linux im Secret Service (KWallet bzw.
+gnome-keyring), der über D-Bus angesprochen wird.
 
 ## Starten
 
@@ -44,6 +67,50 @@ cd src-tauri && cargo check
 ```
 
 ---
+
+## Linux (Nobara / CachyOS)
+
+Die plattformspezifischen Stellen sind im Code getrennt (`cfg!(windows)` /
+`cfg!(unix)`); für Linux sind Java-Erkennung, Mojang-Runtime, Sitzungsspeicher
+und das private Login-Fenster entsprechend eingestellt. Windows bleibt
+unverändert lauffähig.
+
+**Entwickeln und starten**
+
+```bash
+npm install
+npm run tauri dev            # echte Desktop-App mit Rust-Backend
+npm run tauri build          # .deb + .rpm + .AppImage
+npm run tauri build -- --bundles deb   # nur ein Format bauen
+```
+
+Ergebnis: `src-tauri/target/release/octoclient` und die Pakete unter
+`src-tauri/target/release/bundle/{deb,rpm,appimage}/`. Das `.deb` und das `.rpm`
+baut Tauri ohne Fremdwerkzeuge; der AppImage-Build lädt beim ersten Mal
+`linuxdeploy` nach und braucht deshalb Netz.
+
+Unter Wayland startet die App über das native Wayland-Backend von WebKitGTK.
+Sollte eine Distribution nur X11 anbieten, hilft `WEBKIT_DISABLE_DMABUF_RENDERER=1`
+gegen ein schwarzes Fenster (bekanntes WebKitGTK/NVIDIA-Thema).
+
+**Was unter Linux anders ist**
+
+- **Sitzung:** Microsoft-Tokens liegen im Secret Service (KWallet oder
+gnome-keyring). Ist keiner erreichbar, schreibt der Launcher sie wie bisher
+zusätzlich nach `auth-session.json` und protokolliert das. In KWallet muss die
+Secret-Service-Schnittstelle aktiv sein (KWallet-Einstellungen → „Secret Service“).
+- **Fenster:** Die Titelleiste ist frameless und wird selbst gezeichnet. Unter
+KWin lässt sich das Fenster weiterhin mit `Alt`+Rechtsklick-Griff oder über die
+Maximieren-Schaltfläche vergrößern.
+- **Java:** erkannt werden `JAVA_HOME`, `PATH`, die Distro-Pakete unter
+`/usr/lib/jvm` (Fedora/Nobara) bzw. `/usr/lib/jvm`, `/usr/lib64/jvm`, `/usr/java`,
+`/opt` (Arch/CachyOS), SDKMAN und `~/.jdks`. Fehlt ein passendes JDK, lädt der
+Launcher Mojangs Runtime nach – inklusive Ausführungsrecht für `bin/java`.
+- **Daten:** `~/.config/OctoClient` (Einstellungen) und
+`~/.local/share/OctoClient` (Skins, Instanzen, Sitzungsdatei). Spielstände liegen
+wie gewohnt unter `~/.minecraft` bzw. im Instanzordner.
+- **Login-Fenster:** „privat öffnen“ startet unter Linux Chrome/Chromium/Brave/
+Edge/Vivaldi mit `--incognito` oder Firefox mit `--private-window`.
 
 ## Projektstruktur
 
@@ -159,10 +226,53 @@ die Access-Token-Laufzeit und heißt jetzt „Sitzung: Bleibt aktiv“.
 | `config.json` | Einstellungen, Skin, Cape, Instanzen (Version + Mod-Profil) und aktive Instanz |
 | Keyring / `auth-session.json` | Microsoft-Session + Refresh-Token |
 
-Ablage über Tauri `app_config_dir` / `app_data_dir` (Windows: `%APPDATA%\gg.frostclient.launcher`).
+Ablage über Tauri `app_config_dir` / `app_data_dir` (Windows: `%APPDATA%\gg.frostclient.launcher`,
+Linux: `~/.config/OctoClient` und `~/.local/share/OctoClient`).
 Alle Dateien werden versioniert und tolerant gelesen; defekte Werte fallen auf Defaults zurück.
 
 ---
+
+## Updates über die eigene API
+
+Launcher-Updates laufen über den Cloudflare-Worker (`server/`), nicht über GitHub.
+Die Builds liegen im R2-Bucket `octoclient-releases`:
+
+| Pfad | Inhalt |
+| --- | --- |
+| `latest.json` | Version, Notizen, Prüfsummen, Dateinamen |
+| `files/<name>` | Windows-Setup, AppImage, `.deb`, `.rpm` |
+
+Der Launcher fragt beim Start (wenn „Automatisch aktualisieren“ an ist) und in
+*Einstellungen → Updates* `GET /v1/updates/latest` ab. „Herunterladen &
+installieren“ lädt die passende Datei, prüft die SHA-256-Summe und startet dann:
+
+- **Windows:** das NSIS-Setup läuft still über den bisherigen Ordner, der Launcher beendet sich.
+- **Linux (AppImage):** die neue AppImage-Datei ersetzt die laufende und startet neu.
+- **Linux (.deb/.rpm):** der Launcher installiert das Paket selbst über `pkexec dnf`/`apt-get`; nach dem Passwort startet er in der neuen Version neu.
+
+`FROST_UPDATE_API` überschreibt die Server-Adresse (Standard:
+`https://octoclient-api.octofiles.workers.dev`).
+
+**Einmalig einrichten**
+
+```bash
+cd server
+npx wrangler r2 bucket create octoclient-releases
+npx wrangler deploy            # bindet RELEASES an den Worker
+```
+
+**Release veröffentlichen**
+
+```bash
+npm run tauri build
+node scripts/publish-release.mjs --notes "Was neu ist"
+```
+
+Das Skript nimmt die neuesten Dateien aus
+`src-tauri/target/release/bundle/{nsis,appimage,deb,rpm}`, berechnet die
+Prüfsummen und lädt zuerst die Dateien, dann `latest.json` hoch. `--dry-run`
+zeigt das Manifest nur an. Auf jedem Rechner, auf dem veröffentlicht wird, muss
+`npm ci` in `server/` einmal gelaufen sein (Wrangler liegt dort).
 
 ## Platzhalter & Erweiterungspunkte
 
@@ -175,9 +285,19 @@ Antwort: `NewsItem[]` oder `{ "items": [...] }` mit
 Ohne URL bleibt der lokale Feed aus `src/data/news.ts` aktiv.
 
 ### 2. Discord Rich Presence
-`discord.appId` in den Einstellungen setzen (Developer Portal → Applications).
-`discord.rs` verbindet sich per IPC (`discord-ipc-0..9`) und aktualisiert die
-Presence alle 20 s mit Instanz und Minecraft-Version. Ohne App-ID bleibt sie aus.
+Die App-ID der eigenen Discord-App ist vorbelegt (`DEFAULT_DISCORD_APP_ID` in
+`config.rs`, Discord-App `OctoClient`). Im Feld `discord.appId` lässt sie sich
+durch eine andere ID ersetzen (Developer Portal → Applications → New
+Application); der **Name der Discord-App** ist der Name, den Freunde in Discord
+sehen. `discord.rs` verbindet sich per IPC
+(`discord-ipc-0..9`, inklusive Flatpak-Socket) und aktualisiert die Presence alle
+20 s mit Instanz und Minecraft-Version. Als Bild zeigt Discord das **App-Icon** der Discord-App (Developer Portal →
+General Information → App Icon) automatisch, weil der Launcher bewusst keine
+Art Assets mitschickt. Ein eigenes Bild ließe sich als `assets.large_image`
+ergänzen, müsste dann aber unter *Rich Presence → Art Assets* hochgeladen sein —
+einen Key, den es dort nicht gibt, verwirft Discord still. Ein leeres Feld fällt auf die Standard-ID zurück; *Einstellungen → System
+& Integrationen → Discord RPC → „Jetzt testen“* zeigt sofort, ob Discord die
+Verbindung akzeptiert.
 
 ### 3. Spiel-Download/Installer (`launcher.rs`)
 `build_plan` startet **installierte** Versionen (`versions/<id>/<id>.json`) mit dem echten
@@ -195,10 +315,48 @@ mit dem Hinweis „nur in der Desktop-App“ – kein Fake-Account. Window-Contr
 ohne Funktion (in Tauri echt).
 
 ### 7. Build/Signierung
-Icons werden per `npm run icons` erzeugt. Code-Signing, Auto-Update und Installer-Branding
-sind nicht konfiguriert.
+Icons werden per `npm run icons` erzeugt. Code-Signing und Installer-Branding sind
+nicht konfiguriert; Launcher-Updates laufen über die eigene API (siehe
+**Updates über die eigene API**).
 
 ---
+
+## SmartScreen (nur Windows)
+
+Betrifft ausschließlich den Windows-Installer; unter Linux gibt es weder
+SmartScreen noch Mark-of-the-Web – `.deb`, `.rpm` und `.AppImage` starten direkt.
+
+Der Installer ist nicht signiert (kein Code-Signing-Zertifikat), deshalb zeigt Windows beim
+ersten Start die Warnung „Windows hat den PC geschützt“ / „Microsoft Defender SmartScreen hat
+eine nicht erkannte App am Start gehindert“. Starten ist trotzdem möglich:
+
+1. **Weitere Informationen** anklicken.
+2. **Trotzdem ausführen** anklicken.
+
+**Wichtig – zwei verschiedene Sperren:**
+
+- *SmartScreen* (blaues Fenster „Windows hat den PC geschützt“): „Weitere Informationen“ →
+  „Trotzdem ausführen“ funktioniert.
+- *Smart App Control* („Intelligente App-Steuerung“, Meldung „Eine Anwendungssteuerungsrichtlinie
+  hat diese Datei blockiert“): blockt unsignierte Programme hart – **kein** „Trotzdem ausführen“,
+  keine Ausnahme pro App, auch das Entsperren der Datei hilft nicht. Ausschalten über
+  Windows-Sicherheit → *App- und Browsersteuerung* → *Smart App Control-Einstellungen* → **Aus**
+  (Admin nötig). Status prüfen: `VerifiedAndReputablePolicyState` unter
+  `HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy` (1 = an, 2 = Beobachtung, 0 = aus).
+  `installer\Setup-starten.cmd` erkennt diesen Fall und zeigt die Anleitung an.
+
+Ganz ohne Warnung geht es so:
+
+- **Setup über das Skript starten:** `installer\Setup-starten.cmd` doppelklicken. Es entfernt
+die Internet-Markierung (Mark-of-the-Web) von den Setups im Ordner und startet das neueste
+Setup direkt – SmartScreen prüft nur Dateien mit dieser Markierung.
+- **Vor dem Entpacken zulassen:** Rechtsklick auf die heruntergeladene ZIP → **Eigenschaften**
+→ unten **Zulassen** (bzw. „Entsperren“) → **OK**, danach entpacken. Windows vererbt die
+Markierung sonst an alle Dateien im Archiv.
+
+Dauerhaft verschwindet die Warnung nur mit einem Code-Signing-Zertifikat (EV- bzw. OV-Zertifikat,
+Signatur von Setup und `OctoClient.exe` plus Reputation bei Microsoft). Ohne Zertifikat bleibt
+„Trotzdem ausführen“ der offizielle Weg.
 
 ## Erweitern
 

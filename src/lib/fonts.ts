@@ -1,6 +1,7 @@
 /**
- * Font choices for the launcher UI. Every stack starts with a family Windows
- * ships, so a pick is visible even without any extra download.
+ * Font choices for the launcher UI. Every stack lists the Windows family first
+ * and then the Linux equivalents (Cantarell/Noto on Fedora & Nobara, Inter and
+ * DejaVu on Arch & CachyOS), so a pick is visible without any extra download.
  */
 
 import type { FontId } from "./types";
@@ -18,29 +19,29 @@ export const FONTS: FontChoice[] = [
   {
     id: "standard",
     label: "Standard",
-    stack: '"Segoe UI Variable Text", "Segoe UI", Inter, system-ui, -apple-system, sans-serif',
+    stack: '"Segoe UI Variable Text", "Segoe UI", Inter, Cantarell, "Noto Sans", "DejaVu Sans", system-ui, -apple-system, sans-serif',
     display:
-      '"Segoe UI Variable Display", "Segoe UI", Inter, system-ui, -apple-system, sans-serif',
+      '"Segoe UI Variable Display", "Segoe UI", Inter, Cantarell, "Noto Sans", "DejaVu Sans", system-ui, -apple-system, sans-serif',
   },
   {
     id: "bahnschrift",
     label: "Technisch",
-    stack: 'Bahnschrift, "Segoe UI", system-ui, sans-serif',
+    stack: 'Bahnschrift, "Segoe UI", Inter, Cantarell, "Noto Sans", "DejaVu Sans", system-ui, sans-serif',
   },
   {
     id: "georgia",
     label: "Serif",
-    stack: 'Georgia, "Times New Roman", serif',
+    stack: 'Georgia, "Times New Roman", "Liberation Serif", "Noto Serif", serif',
   },
   {
     id: "mono",
     label: "Mono",
-    stack: '"Cascadia Mono", Consolas, ui-monospace, monospace',
+    stack: '"Cascadia Mono", Consolas, "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", ui-monospace, monospace',
   },
   {
     id: "pixel",
     label: "Pixel",
-    stack: '"Minecraft", "Cascadia Mono", Consolas, ui-monospace, monospace',
+    stack: '"Minecraft", "Cascadia Mono", Consolas, "DejaVu Sans Mono", ui-monospace, monospace',
   },
 ];
 

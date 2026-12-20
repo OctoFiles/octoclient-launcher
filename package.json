@@ -1,7 +1,7 @@
 {
   "name": "octoclient-launcher",
   "private": true,
-  "version": "0.1.9",
+  "version": "0.7.24",
   "type": "module",
   "description": "OctoClient — Rust + Tauri desktop launcher",
   "scripts": {
@@ -13,7 +13,8 @@
     "typecheck": "tsc -b --pretty false"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.10.1",
+    "@tauri-apps/api": "~2.12.0",
+    "@tauri-apps/plugin-dialog": "~2.8.4",
     "lucide-react": "^0.509.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

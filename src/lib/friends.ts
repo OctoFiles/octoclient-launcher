@@ -23,6 +23,8 @@ export interface ChatMessage {
   body: string;
   /** `text`, `image` or `gif`; media bodies are data URLs. */
   kind: string;
+  /** Absolute URL of an uploaded image/GIF; null for text and inline media. */
+  mediaUrl?: string | null;
   sentAt: string;
   /** Text was changed after sending. */
   edited: boolean;
@@ -72,11 +74,35 @@ export interface FriendsSnapshot {
   server: string;
 }
 
+export interface GifItem {
+  /** KLIPY slug. */
+  id: string;
+  title: string;
+  /** Small animated WebP for the picker grid. */
+  preview: string;
+  /** GIF that is put into the chat. */
+  url: string;
+  width: number;
+  height: number;
+}
+
 export interface FriendsThread {
   messages: ChatMessage[];
   last: number;
   /** The other side is typing right now. */
   typing: boolean;
+}
+
+export interface PublishedSkin {
+  /** PNG data URL exactly as the player's launcher draws it. */
+  skin: string;
+  /** `classic` or `slim`. */
+  model: string;
+}
+
+export interface PartyCosmetics {
+  /** `TYPE:value` keys worn in the game. */
+  selection: string[];
 }
 
 export const friendsApi = {
@@ -94,6 +120,8 @@ export const friendsApi = {
   delete: (uuid: string, id: number) => invoke<void>("friends_delete", { uuid, id }),
   /** `online`, `away` or `offline`; remembered for the next start. */
   setStatus: (status: string) => invoke<void>("friends_set_status", { status }),
+  /** Short line friends see under the name (e.g. "startet Minecraft"); `null` clears it. */
+  setDetail: (detail: string | null) => invoke<void>("friends_set_detail", { detail }),
 
   // --- Groups ----------------------------------------------------------
   groups: () => invoke<GroupView[]>("friends_groups"),
@@ -103,6 +131,18 @@ export const friendsApi = {
       members,
     }),
   leaveGroup: (id: number) => invoke<void>("friends_group_leave", { id }),
+  /** Invites one friend into an existing group (party panel plus button). */
+  groupAdd: (id: number, member: string) =>
+    invoke<void>("friends_group_add", { id, member }),
+  /** Cosmetic loadouts the game published, keyed by player UUID. */
+  loadouts: (uuids: string[]) =>
+    invoke<Record<string, string>>("friends_loadouts", { uuids }),
+  /** Publishes this launcher's visible skin; `null` clears it. */
+  publishSkin: (skin: string | null, model: string) =>
+    invoke<void>("friends_publish_skin", { skin, model }),
+  /** Skins other launchers published, keyed by player UUID. */
+  skins: (uuids: string[]) =>
+    invoke<Record<string, PublishedSkin>>("friends_skins", { uuids }),
   groupMessages: (id: number, since: number) =>
     invoke<GroupThread>("friends_group_messages", { id, since }),
   groupSend: (id: number, body: string) =>
@@ -112,4 +152,9 @@ export const friendsApi = {
     invoke<void>("friends_group_edit", { id: messageId, body }),
   groupDelete: (messageId: number) =>
     invoke<void>("friends_group_delete", { id: messageId }),
+
+  // --- GIFs (KLIPY) ----------------------------------------------------
+  /** Searches KLIPY; an empty query returns the trending GIFs. */
+  gifSearch: (query: string, page = 1) =>
+    invoke<GifItem[]>("friends_gif_search", { query, page }),
 };

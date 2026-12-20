@@ -260,6 +260,29 @@
   gap: 12px;
 }
 
+/* Synced character size, published with the party loadout. */
+.cosmetics-strip__scale {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  margin-right: 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.cosmetics-strip__scale input {
+  width: 110px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.cosmetics-strip__scale span {
+  min-width: 36px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
 .cosmetics-strip__head h2 {
   font-family: var(--font-display);
   font-size: 13px;
@@ -695,4 +718,468 @@
 
 .skin-option__remove:hover {
   color: #fca5a5;
+}
+
+/* Empty state of the custom-skin grid (built-in presets were removed). */
+.skin-empty {
+  grid-column: 1 / -1;
+  margin: 2px 0;
+  color: var(--muted-dim);
+  font-size: 11.5px;
+}
+
+/* --- Skins tab: staged preview, drop zone, gallery ---------------------- */
+
+.skins-layout {
+  flex: 1 1 auto;
+  min-height: 330px;
+}
+
+.skins-preview__tag {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  z-index: 2;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  background: rgba(8, 15, 26, 0.55);
+  backdrop-filter: blur(8px);
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.skins-preview__caption {
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 14px;
+}
+
+.skins-preview__name {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.skins-preview__chips {
+  display: flex;
+  gap: 6px;
+}
+
+.skins-preview__chips span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.skin-load {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skin-load__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skin-load__input {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--muted-dim);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.skin-load__input:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.skin-load__input input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.skin-load__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.skin-drop {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+
+.skin-drop:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.skin-drop--over {
+  border-style: solid;
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  transform: translateY(-1px);
+}
+
+.skin-drop--busy {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.skin-drop__icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-xs);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.skin-drop__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.skin-drop__text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.skin-drop__text em {
+  font-size: 10.5px;
+  font-style: normal;
+  color: var(--muted-dim);
+}
+
+.skin-model-row > span.skin-model-row__hint {
+  font-size: 10.5px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+.skins-gallery {
+  flex: 0 0 auto;
+  padding: 14px;
+}
+
+.skin-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(106px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.skin-card {
+  position: relative;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;
+}
+
+.skin-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  transform: translateY(-2px);
+}
+
+.skin-card--on {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.skin-card__pick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 8px 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.skin-card__pick .skin-figure {
+  filter: drop-shadow(0 6px 10px rgba(2, 8, 18, 0.55));
+}
+
+.skin-card__name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.skin-card__meta {
+  font-size: 10px;
+  color: var(--muted-dim);
+}
+
+.skin-card__badge {
+  position: absolute;
+  left: 7px;
+  top: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.skin-card__remove {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(8, 15, 26, 0.7);
+  color: var(--muted-dim);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.skin-card:hover .skin-card__remove,
+.skin-card__remove:focus-visible {
+  opacity: 1;
+}
+
+.skin-card__remove:hover {
+  color: #1a0610;
+  background: var(--danger);
+}
+
+.skin-cards__empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 18px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  color: var(--muted-dim);
+}
+
+.skin-cards__empty svg {
+  flex: none;
+  color: color-mix(in srgb, var(--accent) 60%, var(--muted-dim));
+}
+
+.skin-cards__empty div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.skin-cards__empty strong {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.skin-cards__empty span {
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+/* --- Skins tab: cosmetics sub-view -------------------------------------- */
+
+.skins-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.skins-cosmetics-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  gap: 14px;
+  flex: 1 1 auto;
+  min-height: 360px;
+}
+
+.skins-cosmetics {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 14px;
+}
+
+.skins-cosmetics .panel-head {
+  margin-bottom: 0;
+}
+
+.cosmetics-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cosmetics-tabs__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.cosmetics-tabs__item:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.cosmetics-tabs__item--active {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.cosmetics-tabs__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.skins-cosmetics .cosmetics-main__head h3 {
+  font-family: var(--font-display);
+  font-size: 13px;
+}
+
+.skins-cosmetics__now {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted-dim);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.skins-cosmetics .cosmetics-toolbar {
+  margin-bottom: 0;
+}
+
+.skins-cosmetics__grid {
+  flex: 1 1 auto;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  min-height: 0;
+  padding-right: 4px;
+  overflow-y: auto;
+  align-content: start;
+}
+
+.skins-cosmetics__grid::-webkit-scrollbar {
+  width: 8px;
+}
+
+.skins-cosmetics__grid::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.skins-cosmetics__grid .cosmetic-art {
+  height: 54px;
+}
+
+.skins-cosmetics__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--muted-dim);
+}
+
+.skins-cosmetics__foot .skin-reset {
+  flex: 0 0 auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  padding: 4px 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.skins-cosmetics__foot .skin-reset:hover {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  color: #fca5a5;
+}
+
+@media (max-width: 1180px) {
+  .skins-cosmetics-layout {
+    grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  }
 }

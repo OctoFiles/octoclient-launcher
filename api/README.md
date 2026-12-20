@@ -59,6 +59,10 @@ gelesen).
 | `POST` | `/v1/loadouts` | Loadout speichern (`{"uuid","name","loadout"}`) |
 | `GET` | `/v1/loadouts?uuid=..&uuid=..` | bis zu 100 Loadouts abfragen |
 | `DELETE` | `/v1/loadouts/<uuid>` | Eintrag löschen |
+| `POST` | `/v1/launcher/loadout` | Kosmetics aus dem Launcher ablegen (`X-Octo-Player`/`X-Octo-Secret`, `{"modules","selection"}`) |
+| `GET` | `/v1/launcher/loadout?uuid=..` | Launcher-Loadout eines Spielers (`{"loadout": {…}}` oder `{"loadout": null}`) |
+| `POST` | `/v1/skins` | Skin des Launchers ablegen (`{"uuid","skin":"data:image/png;base64,…","model"}`); leerer `skin` löscht den Eintrag |
+| `GET` | `/v1/skins?uuid=..&uuid=..` | bis zu 32 veröffentlichte Skins (`{"skins":{uuid:{skin,model}}}`) |
 | `*` | `/v1/friends/...` | Freundessystem + Chat, siehe unten |
 
 Das `loadout`-Feld beginnt mit dem 9-Feld-String
@@ -68,6 +72,28 @@ Katalogauswahl und Nametag-Einstellungen. Ein späteres Feld benötigt leere Pla
 frühere Felder, z. B.
 `Black Lightning Bandana|Black Onyx Wings|0|0|0|0|0|0|Ring|||Fedora`.
 Ältere Loadouts bleiben lesbar.
+
+## Launcher-Loadout (Module nach Namen)
+
+Der Launcher schickt seine Auswahl beim Equippen zusätzlich hierher, damit die
+Mod sie beim Start übernehmen kann — ohne dass der Launcher das Format oben
+nachbauen muss:
+
+```http
+POST /v1/launcher/loadout          (Header X-Octo-Player + X-Octo-Secret)
+{"modules": ["Black Lightning Bandana", "Black Onyx Wings"], "selection": ["CAPE:2"]}
+
+GET /v1/launcher/loadout?uuid=<uuid>
+  -> {"loadout": {"uuid":"…","modules":["…"],"selection":["…"],"updated":1764…}}
+  -> {"loadout": null}, wenn für den Spieler noch nichts gesetzt ist
+```
+
+`modules` sind die Modulnamen aus `config/octoclient.json`, `selection` die
+Katalog-Ids des Launchers. Die Mod liest das beim Start/Join und schaltet genau
+diese Module ein (`ModuleManager.byName(name).setEnabled(true)`), alle übrigen
+Kosmetik-Module aus. `GET` braucht kein Secret, damit die Mod ohne
+Registrierung lesen kann — geschrieben werden kann nur mit Secret, also nur die
+eigene Auswahl.
 
 ## Freundessystem & Chat
 
@@ -136,7 +162,7 @@ Zusätzlich gilt weiter das optionale Server-Token als `Authorization: Bearer �
 | `POST` | `/v1/friends/accept` | Anfrage annehmen (`{"uuid"}`) |
 | `POST` | `/v1/friends/remove` | Freund entfernen / Anfrage zurückziehen (`{"uuid"}`) |
 | `POST` | `/v1/friends/messages` | Nachricht senden (`{"to","body"}`, max. 500 Zeichen) |
-| `GET` | `/v1/friends/messages?with=..&since=..&limit=..` | Chatverlauf, max. 100 pro Abruf |
+| `GET` | `/v1/friends/messages?with=..&since=..&limit=..` | Chatverlauf, max. 100 pro Abruf (ohne `since`: die neuesten) |
 | `GET` | `/v1/friends/inbox?since=..&limit=..` | neue Nachrichten von allen Freunden |
 
 `status` ist `online`, `ingame` oder `offline`. Wer 120 Sekunden nichts schickt,
@@ -146,6 +172,10 @@ ein eigener `presence`-Aufruf setzt zusätzlich `ingame` + Detailtext.
 Nachrichten gehen nur zwischen angenommenen Freunden (`403` sonst).
 `since` ist immer die zuletzt gesehene Nachrichten-`id`; die Antwort liefert
  sie als `last` zurück. Abgerufene Nachrichten im Chat gelten damit als gelesen.
+Ohne `since` (etwa beim Öffnen eines Chats) kommen die **neuesten** Nachrichten,
+nicht die ältesten – sonst bliebe ein Chat mit mehr als `limit` Nachrichten für
+immer auf dem alten Stand stehen und neue wären nie zu sehen. Das gilt genauso
+für `/v1/friends/groups/messages`.
 Alte Nachrichten löscht `--chat-days` (Standard 90 Tage).
 
 **Grenze der Absicherung:** Wer die UUID eines Spielers kennt, kann ihn nicht

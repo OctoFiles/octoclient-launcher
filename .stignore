@@ -1,0 +1,16 @@
+// Generierte Build- und Cache-Dateien: entstehen bei jedem Build neu und
+// werden waehrend des Bauens geloescht -> Sync kann nie fertig werden. Ignoriert.
+.gradle
+.gradle-home
+.kotlin
+node_modules
+src-tauri/target
+build
+out
+dist
+logs
+run/logs
+run/crash-reports
+*.sync-conflict-*
+hs_err_pid*.log
+run/config/octoclient_presence.json

@@ -11,19 +11,24 @@
 pub mod auth;
 pub mod commands;
 pub mod config;
+pub mod curseforge;
 pub mod discord;
 pub mod error;
 pub mod friends;
 pub mod friends_api;
+pub mod gifapi;
 pub mod instances;
 pub mod installer;
 pub mod launcher;
 pub mod minecraft_meta;
 pub mod modrinth;
 pub mod news;
+pub mod octoclient_mod;
 pub mod paths;
+pub mod performance;
 pub mod state;
 pub mod storage;
+pub mod workshop;
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -41,14 +46,78 @@ const AUTH_REFRESH_LEEWAY_SECS: i64 = 2 * 60 * 60;
 /// How often the background task checks the token lifetime.
 const AUTH_REFRESH_INTERVAL_SECS: u64 = 10 * 60;
 
+
+/// Keeps one WebSocket to the friends server open and forwards every event to
+/// the UI. A dropped connection only delays the next push: the loop reconnects.
+async fn run_friends_socket(
+    handle: tauri::AppHandle,
+    identity: crate::friends::Identity,
+) -> std::result::Result<(), String> {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let base = if let Some(rest) = identity.server.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = identity.server.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        identity.server.clone()
+    };
+    let mut request = format!("{base}/v1/friends/stream")
+        .into_client_request()
+        .map_err(|error| error.to_string())?;
+    {
+        let headers = request.headers_mut();
+        let player = identity
+            .uuid
+            .parse()
+            .map_err(|_| "ungueltige Spieler-UUID".to_string())?;
+        let secret = identity
+            .secret
+            .parse()
+            .map_err(|_| "ungueltiges Geheimnis".to_string())?;
+        headers.insert("x-octo-player", player);
+        headers.insert("x-octo-secret", secret);
+    }
+    let (mut socket, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .map_err(|error| error.to_string())?;
+
+    loop {
+        match tokio::time::timeout(Duration::from_secs(90), socket.next()).await {
+            // Keep the connection alive through NAT and proxies.
+            Err(_) => {
+                socket
+                    .send(Message::Text("ping".into()))
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(None) => break,
+            Ok(Some(Err(error))) => return Err(error.to_string()),
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let _ = handle.emit("friends://event", text.to_string());
+            }
+            Ok(Some(Ok(Message::Ping(payload)))) => {
+                let _ = socket.send(Message::Pong(payload)).await;
+            }
+            Ok(Some(Ok(Message::Close(_)))) => break,
+            Ok(Some(Ok(_))) => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let paths = AppPaths::resolve(app.handle())?;
             let config = storage::read_json::<LauncherConfig>(&paths.config_file)?
                 .unwrap_or_default()
                 .normalized();
+            commands::migrate_instance_folders(&paths, &config);
 
             let http = reqwest::Client::builder()
                 .user_agent("OctoClientLauncher/0.1.0")
@@ -110,17 +179,47 @@ pub fn run() {
                 });
             }
 
+
+            // --- Friends realtime ---------------------------------------
+            // One socket per launcher: the worker pushes "look again" events so a
+            // message arrives without waiting for the next poll.
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        let identity = {
+                            let state = handle.state::<AppState>();
+                            commands::friends::identity(&state).await.ok()
+                        };
+                        if let Some(identity) = identity {
+                            let _ = run_friends_socket(handle.clone(), identity).await;
+                        }
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                });
+            }
             // --- Discord Rich Presence -----------------------------------
             // Updates every 20 s from the current config. Without an app id the
             // loop is a no-op, so no Discord application is required to build.
             {
                 let handle = app.handle().clone();
                 let started_at = chrono::Utc::now().timestamp();
-                std::thread::spawn(move || loop {
+                std::thread::spawn(move || {
+                    let mut presence_shown = false;
+                    loop {
                     {
                         let state = handle.state::<AppState>();
                         let config = state.config();
+                        if !config.discord.enabled && presence_shown {
+                            // Turning the feature off removes the presence, the
+                            // open connection would keep it alive otherwise.
+                            if let Some(app_id) = config.discord.app_id.clone() {
+                                discord::clear(&app_id);
+                            }
+                            presence_shown = false;
+                        }
                         if config.discord.enabled {
+                            presence_shown = true;
                             if let Some(app_id) = config.discord.app_id.clone() {
                                 let instance = config
                                     .instances
@@ -144,7 +243,8 @@ pub fn run() {
                             }
                         }
                     }
-                    std::thread::sleep(Duration::from_secs(20));
+                        std::thread::sleep(Duration::from_secs(20));
+                    }
                 });
             }
 
@@ -163,9 +263,14 @@ pub fn run() {
             commands::config::reset_config,
             commands::cosmetics::read_cosmetic_loadout,
             commands::cosmetics::write_cosmetic_loadout,
+            commands::cosmetics::sync_cosmetic_loadout,
             commands::system::system_info,
+            commands::discord::discord_status,
             commands::system::detect_java,
             commands::system::open_external,
+            commands::updates::check_updates,
+            commands::updates::install_update,
+            commands::updates::install_mod_update,
             commands::auth::auth_current,
             commands::auth::auth_begin_login,
             commands::auth::auth_cancel_login,
@@ -173,24 +278,43 @@ pub fn run() {
             commands::auth::auth_switch,
             commands::auth::auth_remove,
             commands::auth::open_auth_popup,
+            commands::auth::open_auth_private,
             commands::auth::auth_refresh,
             commands::launcher::list_versions,
             commands::launcher::build_launch_preview,
             commands::launcher::launch_game,
+            commands::launcher::cancel_launch,
+            commands::launcher::stop_instance,
+            commands::launcher::game_presence,
+            commands::launcher::running_instances,
+            commands::launcher::favorite_servers,
+            commands::launcher::request_game_join,
             commands::skins::resolve_minecraft_skin,
             commands::skins::apply_minecraft_skin,
             commands::instances::list_minecraft_versions,
             commands::instances::instance_info,
+            commands::instances::ensure_instance_mod,
             commands::instances::list_instance_content,
+            commands::instances::toggle_instance_content,
             commands::instances::search_modrinth,
+            commands::instances::list_modrinth_versions,
+            commands::instances::install_modrinth_version,
+            commands::instances::search_curseforge,
+            commands::instances::list_curseforge_files,
+            commands::instances::install_curseforge_content,
+            commands::instances::list_fabric_loaders,
             commands::instances::install_modrinth_content,
             commands::instances::install_modrinth_modpack,
             commands::instances::remove_instance_content,
             commands::instances::remove_instance_modpack,
             commands::instances::import_instance_files,
-            commands::instances::import_pack_file,
-            commands::instances::export_instance_pack,
+            commands::pack::import_pack_file,
+            commands::pack::import_pack_path,
+            commands::pack::export_instance_pack,
+            commands::pack::pack_export_options,
+            commands::pack::reveal_export_file,
             commands::instances::open_instance_folder,
+            commands::instances::reveal_instance_content,
             commands::news::fetch_news,
             commands::friends::friends_overview,
             commands::friends::friends_request,
@@ -202,14 +326,23 @@ pub fn run() {
             commands::friends::friends_edit,
             commands::friends::friends_delete,
             commands::friends::friends_set_status,
+            commands::friends::friends_set_detail,
             commands::friends::friends_groups,
             commands::friends::friends_group_create,
+            commands::friends::friends_group_add,
+            commands::friends::friends_loadouts,
+            commands::friends::friends_publish_skin,
+            commands::friends::friends_skins,
             commands::friends::friends_group_leave,
             commands::friends::friends_group_messages,
             commands::friends::friends_group_send,
             commands::friends::friends_group_typing,
             commands::friends::friends_group_edit,
             commands::friends::friends_group_delete,
+            commands::gifs::friends_gif_search,
+            commands::workshop::workshop_stats,
+            commands::workshop::workshop_storage,
+            commands::workshop::workshop_log,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OctoClient");

@@ -43,6 +43,10 @@ pub enum LauncherError {
 
     #[error("Eingabe ungültig: {0}")]
     Invalid(String),
+
+    /// The user aborted a start that was still downloading or installing.
+    #[error("Start abgebrochen.")]
+    Cancelled,
 }
 
 impl LauncherError {
@@ -60,6 +64,7 @@ impl LauncherError {
             LauncherError::JavaMissing => "java_missing",
             LauncherError::VersionMissing(_) => "version_missing",
             LauncherError::Invalid(_) => "invalid",
+            LauncherError::Cancelled => "cancelled",
         }
     }
 }

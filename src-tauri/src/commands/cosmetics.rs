@@ -15,6 +15,7 @@ use tauri::{AppHandle, State};
 
 use super::active_instance_dir;
 use crate::error::Result;
+use crate::friends_api as api;
 use crate::state::AppState;
 
 const LOADOUT_FILE: &str = "octoclient_launcher_loadout.json";
@@ -28,7 +29,7 @@ struct LauncherLoadout {
     selection: Vec<String>,
 }
 
-fn game_config_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf> {
+pub(crate) fn game_config_dir(app: &AppHandle, state: &AppState) -> Result<PathBuf> {
     let config = state.config();
     let (_, game_dir) = active_instance_dir(app, state, &config)?;
     Ok(game_dir.join("config"))
@@ -181,6 +182,30 @@ fn enable_game_modules(dir: &std::path::Path, active: &[String], known: &[String
         let _ = fs::remove_file(&temp);
     }
     Ok(())
+}
+
+/// Publishes the equipped cosmetics on the shared server.
+///
+/// `loadout` is the game's own bar-separated format, so the party stage of every
+/// other launcher (and the game itself) shows exactly what this player wears.
+/// Best effort: the local config stays authoritative, so a signed-out launcher
+/// or no internet only means the push is skipped.
+#[tauri::command]
+pub async fn sync_cosmetic_loadout(state: State<'_, AppState>, loadout: String) -> Result<()> {
+    let text: String = loadout.chars().take(4096).collect();
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let identity = super::friends::identity(&state).await?;
+    api::publish_loadout(
+        &state.http,
+        &identity.server,
+        &identity.uuid,
+        &identity.name,
+        &identity.secret,
+        &text,
+    )
+    .await
 }
 
 #[cfg(test)]

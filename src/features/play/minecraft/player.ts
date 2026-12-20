@@ -24,6 +24,13 @@ import {
   type PartLayout,
 } from "./skinLayout";
 
+/** Pointer-follow limits: ±55° head yaw, ±30° pitch plus a little torso. */
+const HEAD_TRACK_YAW = (55 * Math.PI) / 180;
+const HEAD_TRACK_PITCH = (30 * Math.PI) / 180;
+// Kept small: the whole figure twists a little, so the body reads as following
+// the look without the feet visibly sliding.
+const HEAD_TRACK_TORSO = 0.1;
+
 export interface PointerState {
   x: number;
   y: number;
@@ -346,7 +353,9 @@ export function createPlayer({
     capeGroup.rotation.z = Math.sin(time * 0.6) * 0.012;
   }
 
-  let smoothedTurn = -0.32;
+  // `null` until the first frame: starting at the stage's real yaw avoids the
+  // visible swing every figure did when it appeared.
+  let smoothedTurn: number | null = null;
 
   function update(
     time: number,
@@ -354,24 +363,47 @@ export function createPlayer({
     pointer: PointerState,
     yaw = -0.32,
   ) {
-    const ease = Math.min(1, delta * 5);
-    // The pointer adds a small parallax on top of the dragged body rotation.
-    const desiredTurn = yaw + pointer.x * 0.12;
-    smoothedTurn += (desiredTurn - smoothedTurn) * Math.min(1, delta * 5);
+    // Exponential damping is frame-rate independent: the body follows the
+    // dragged yaw closely instead of bending far behind it on fast moves.
+    const turnEase = 1 - Math.exp(-delta * 18);
+    // Head and torso react faster than the body turn so the figure feels alert.
+    const headEase = 1 - Math.exp(-delta * 14);
+    const torsoEase = 1 - Math.exp(-delta * 8);
+    // The pointer adds a parallax turn on top of the dragged rotation.
+    const desiredTurn = yaw + pointer.x * 0.08;
+    if (smoothedTurn === null) smoothedTurn = desiredTurn;
+    smoothedTurn += (desiredTurn - smoothedTurn) * turnEase;
     root.rotation.y = smoothedTurn;
 
-    // Head follows the pointer within a natural range.
-    headGroup.rotation.y += (pointer.x * 0.42 - headGroup.rotation.y) * ease;
-    headGroup.rotation.x += (-pointer.y * 0.22 - headGroup.rotation.x) * ease;
+    // Head tracking: ±55° horizontally and ±30° vertically around the neck.
+    // The pointer runs -1..1 across the stage, so the whole range is reachable
+    // while the clamps keep the neck from snapping past a natural turn.
+    const headYaw = THREE.MathUtils.clamp(
+      pointer.x * HEAD_TRACK_YAW,
+      -HEAD_TRACK_YAW,
+      HEAD_TRACK_YAW,
+    );
+    // Pointer y runs top (-1) to bottom (+1); a positive x rotation tips the
+    // face down, so the head follows the cursor with the same sign.
+    const headPitch = THREE.MathUtils.clamp(
+      pointer.y * HEAD_TRACK_PITCH,
+      -HEAD_TRACK_PITCH,
+      HEAD_TRACK_PITCH,
+    );
+    headGroup.rotation.y += (headYaw - headGroup.rotation.y) * headEase;
+    headGroup.rotation.x += (headPitch - headGroup.rotation.x) * headEase;
+    // A hint of torso twist sells the follow-through without bending the legs.
+    bodyGroup.rotation.y +=
+      (pointer.x * HEAD_TRACK_TORSO - bodyGroup.rotation.y) * torsoEase;
 
-    // Idle breathing + relaxed limbs.
-    bodyGroup.position.y = Math.sin(time * 1.2) * 0.012;
-    armRight.rotation.x = Math.sin(time * 1.25) * 0.055 + 0.03;
-    armLeft.rotation.x = -Math.sin(time * 1.25) * 0.055 + 0.03;
-    armRight.rotation.z = -0.018;
-    armLeft.rotation.z = 0.018;
-    legRight.rotation.x = Math.sin(time * 1.05) * 0.02;
-    legLeft.rotation.x = -Math.sin(time * 1.05) * 0.02;
+    // Idle breathing + relaxed limbs, kept soft so the model never looks bent.
+    bodyGroup.position.y = Math.sin(time * 1.1) * 0.008;
+    armRight.rotation.x = Math.sin(time * 1.1) * 0.032 + 0.02;
+    armLeft.rotation.x = -Math.sin(time * 1.1) * 0.032 + 0.02;
+    armRight.rotation.z = -0.012;
+    armLeft.rotation.z = 0.012;
+    legRight.rotation.x = Math.sin(time * 1.05) * 0.012;
+    legLeft.rotation.x = -Math.sin(time * 1.05) * 0.012;
 
     // Wind follows how quickly the body is turning.
     const turning = Math.abs(desiredTurn - smoothedTurn);

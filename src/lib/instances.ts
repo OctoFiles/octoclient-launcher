@@ -17,7 +17,10 @@ const FALLBACK_INSTANCE: Instance = {
   directory: null,
 };
 
-export type InstanceDraft = Pick<Instance, "name" | "version" | "modProfile">;
+export type InstanceDraft = Pick<
+  Instance,
+  "name" | "version" | "modProfile"
+> & { loaderVersion?: string | null };
 
 /** Instances of a config, with a safe fallback for configs written before v2. */
 export function listInstances(config: LauncherConfig): Instance[] {
@@ -66,6 +69,7 @@ export function createInstance(config: LauncherConfig, draft: InstanceDraft): La
     name: draft.name.trim() || "Neue Instanz",
     version: draft.version,
     modProfile: draft.modProfile,
+    loaderVersion: draft.loaderVersion ?? null,
     favorite: true,
     directory: null,
   };

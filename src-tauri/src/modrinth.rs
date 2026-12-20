@@ -98,6 +98,8 @@ struct RawVersionFile {
     url: String,
     filename: String,
     #[serde(default)]
+    size: u64,
+    #[serde(default)]
     primary: bool,
     #[serde(default)]
     hashes: RawHashes,
@@ -111,8 +113,32 @@ struct RawHashes {
 
 #[derive(Debug, Clone, Deserialize)]
 struct RawVersion {
+    #[serde(default)]
+    id: String,
     version_number: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    loaders: Vec<String>,
+    #[serde(default)]
+    date_published: String,
     files: Vec<RawVersionFile>,
+}
+
+/// One file version of a project, for the version picker on installed content.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionOption {
+    pub id: String,
+    pub version_number: String,
+    pub name: String,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+    pub published_at: String,
+    pub filename: String,
+    pub size: u64,
 }
 
 /// `kind` is `mod`, `resourcepack`, `shader` or `modpack`.
@@ -213,6 +239,93 @@ pub async fn install_content(
     let target = instance_dir.join(folder).join(&file_name);
     let size = download(http, &file.url, &target, file.hashes.sha1.as_deref()).await?;
 
+    let (title, icon_url) = match project_meta(http, project_id).await {
+        Ok((title, icon)) => (title, icon),
+        Err(_) => (file_name.clone(), None),
+    };
+
+    Ok(InstalledContent {
+        path: format!("{folder}/{file_name}"),
+        kind: kind.to_string(),
+        project_id: project_id.to_string(),
+        title,
+        icon_url,
+        version_number: version.version_number,
+        size,
+    })
+}
+
+/// Every file version of a project that matches the instance, newest first.
+pub async fn versions(
+    http: &reqwest::Client,
+    project_id: &str,
+    kind: &str,
+    loader: Option<&str>,
+    game_version: Option<&str>,
+) -> Result<Vec<VersionOption>> {
+    let raw = fetch_versions(http, project_id, kind, loader, game_version).await?;
+    Ok(raw
+        .into_iter()
+        .map(|version| {
+            let file = version
+                .files
+                .iter()
+                .find(|file| file.primary)
+                .or_else(|| version.files.first());
+            VersionOption {
+                id: version.id,
+                version_number: version.version_number,
+                name: version.name,
+                game_versions: version.game_versions,
+                loaders: version.loaders,
+                published_at: version.date_published,
+                filename: file.map(|file| file.filename.clone()).unwrap_or_default(),
+                size: file.map(|file| file.size).unwrap_or(0),
+            }
+        })
+        .collect())
+}
+
+/// Installs one specific version file, replacing whatever was there before.
+pub async fn install_version(
+    http: &reqwest::Client,
+    instance_dir: &Path,
+    project_id: &str,
+    version_id: &str,
+    kind: &str,
+) -> Result<InstalledContent> {
+    let folder = match kind {
+        "mod" => "mods",
+        "resourcepack" => "resourcepacks",
+        "shader" => "shaderpacks",
+        other => {
+            return Err(LauncherError::Invalid(format!(
+                "Unbekannter Inhaltstyp: {other}"
+            )))
+        }
+    };
+
+    let response = http
+        .get(format!("{API}/project/{project_id}/version/{version_id}"))
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(LauncherError::Message(format!(
+            "Die Version konnte nicht geladen werden (HTTP {}).",
+            response.status().as_u16()
+        )));
+    }
+    let version: RawVersion = response.json().await?;
+    let file = version
+        .files
+        .iter()
+        .find(|file| file.primary)
+        .or_else(|| version.files.first())
+        .ok_or_else(|| LauncherError::Message("Die Version enthält keine Download-Datei.".into()))?;
+    let file_name = safe_file_name(&file.filename)?;
+    let target = instance_dir.join(folder).join(&file_name);
+    let size = download(http, &file.url, &target, file.hashes.sha1.as_deref()).await?;
     let (title, icon_url) = match project_meta(http, project_id).await {
         Ok((title, icon)) => (title, icon),
         Err(_) => (file_name.clone(), None),

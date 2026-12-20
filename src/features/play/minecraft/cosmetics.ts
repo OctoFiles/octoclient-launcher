@@ -67,7 +67,7 @@ export const COSMETIC_CATEGORIES: Array<{
   hint: string;
 }> = [
   { id: "capes", label: "Capes", hint: "Am Rücken" },
-  { id: "accessories", label: "Accessories", hint: "Rucksäcke, Pets, Effekte & mehr" },
+  { id: "accessories", label: "Accessories", hint: "Rucksäcke, Effekte & mehr" },
   { id: "heads", label: "Heads", hint: "Hüte, Masken & Gesicht" },
   { id: "bandanas", label: "Bandanas", hint: "Stirnbänder" },
   { id: "wings", label: "Wings", hint: "Flügel" },
@@ -173,6 +173,56 @@ for (const item of ALL_ITEMS) {
 /** Number of real cosmetics (excluding the six empty slots). */
 export const COSMETIC_COUNT = ALL_ITEMS.length;
 
+/**
+ * The equipped cosmetics in the game's own bar-separated loadout format.
+ *
+ * The launcher writes the same record the mod publishes to `/v1/loadouts`, so
+ * the party stage of every other launcher shows what this player wears without
+ * anyone starting Minecraft. Display names fill the legacy fields; the exact
+ * catalogue ids ride along in the `catalogSelection` field, which is what the
+ * launcher reads back for the 3D preview.
+ */
+export function cosmeticLoadoutString(profile: ProfileSelection): string {
+  const pick = (category: CosmeticCategory) => {
+    const id = profile[COSMETIC_FIELD[category]];
+    return id && id !== "none" ? cosmeticItemById(id) : undefined;
+  };
+  const bandana = pick("bandanas");
+  const wings = pick("wings");
+  const head = pick("heads");
+  const isHalo = Boolean(
+    head && (head.group === "HALO" || head.name.toLowerCase().includes("halo")),
+  );
+  const cape = pick("capes");
+  const accessory = pick("accessories") ?? pick("shields");
+  // Which skin the party should draw: a bundled launcher skin can be rebuilt
+  // anywhere from its id, everything else is the account's Mojang skin.
+  const skin =
+    profile.useAccountSkin === false && !profile.customSkinDataUrl
+      ? `sk:${profile.skinId}:${profile.skinModel}`
+      : "account";
+  return [
+    bandana?.name ?? "",
+    wings?.name ?? "",
+    head && !isHalo ? "1" : "0",
+    "0",
+    isHalo ? "1" : "0",
+    "0",
+    "0",
+    "0",
+    "Ring",
+    cape?.name ?? "",
+    accessory?.name ?? "",
+    head?.name ?? "",
+    "",
+    profile.cosmeticSelection.join(","),
+    skin,
+    // Party figure scale (index 15). Older launchers simply ignore the extra
+    // field and draw the character at 1.0.
+    String(profile.playerScale ?? 1),
+  ].join("|");
+}
+
 export function cosmeticItems(category: CosmeticCategory): CosmeticItem[] {
   return CATALOGUE[category];
 }
@@ -227,6 +277,17 @@ export function cosmeticPreviewShape(item: CosmeticItem): CosmeticPreviewShape {
     return "pet";
   }
   return item.style;
+}
+
+/**
+ * Cosmetics the mod draws as a companion walking beside the player. They are
+ * stored in the accessory slot, so the Pets tab is a split view over the same
+ * catalogue rather than a second profile slot.
+ */
+const PET_TYPES = new Set(["PET", "PLAYER_PET"]);
+
+export function isPetCosmetic(item: CosmeticItem): boolean {
+  return PET_TYPES.has(item.type) || PET_TYPES.has(item.group) || cosmeticPreviewShape(item) === "pet";
 }
 
 /**

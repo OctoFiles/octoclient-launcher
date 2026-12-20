@@ -27,6 +27,13 @@ export interface ProfileSelection {
   cosmeticSelection: string[];
   /** Custom skin PNG as data URL; wins over the Microsoft account skin. */
   customSkinDataUrl: string | null;
+  /**
+   * Show the signed-in Microsoft skin. Picking a bundled skin sets this to
+   * false so the choice wins over the account skin. Missing means true.
+   */
+  useAccountSkin?: boolean;
+  /** Character size in the party stage; 1 = normal. */
+  playerScale: number;
   /** Every skin loaded from a file, name or UUID, newest first. */
   customSkins: CustomSkin[];
 }
@@ -46,10 +53,41 @@ export interface Instance {
   version: string;
   /** Loader: `vanilla`, `fabric` or `forge`. */
   modProfile: string;
+  /** Pinned Fabric loader version; `null` uses the newest stable loader. */
+  loaderVersion?: string | null;
   /** Favourites appear in the Play screen's instance switcher. */
   favorite: boolean;
   /** Custom game directory; empty = per-instance folder. */
   directory: string | null;
+}
+
+export type PlayWidgetKind = "friends" | "news" | "instances" | "skins";
+
+/** One widget the user placed freely on the Play screen. */
+export interface PlayWidget {
+  id: string;
+  kind: PlayWidgetKind;
+  /** Position in percent of the Play view (0–100). */
+  x: number;
+  y: number;
+}
+
+/** Look of the Play-screen widgets; saved next to their positions. */
+export interface PlayWidgetStyle {
+  /** Accent for icons, the widget bar and hovers. */
+  accent: string;
+  /** Panel colour behind the content. */
+  background: string;
+  /** Panel opacity in percent, 20–100. */
+  opacity: number;
+  /** Colour of the widget text. */
+  textColor: string;
+  /** Font preset, same ids as `lib/fonts.ts`. */
+  fontFamily: FontId;
+  /** Base font size in px, 10–18. */
+  fontSize: number;
+  /** Corner radius in px, 0–28. */
+  cornerRadius: number;
 }
 
 export interface JavaSettings {
@@ -73,6 +111,14 @@ export interface LaunchSettings {
   autoUpdate: boolean;
 }
 
+export interface DiscordStatus {
+  /** An app id is configured, so a presence is possible at all. */
+  configured: boolean;
+  /** Discord accepted the handshake and the activity right now. */
+  connected: boolean;
+  message: string;
+}
+
 export interface DiscordSettings {
   enabled: boolean;
   showServer: boolean;
@@ -84,6 +130,8 @@ export interface AppearanceSettings {
   performance: PerformanceMode;
   reduceMotion: boolean;
   showParticles: boolean;
+  /** Short interface sounds on clicks and toggles. */
+  sounds: boolean;
   accent: string;
   /** Global corner radius in px; 0 = square, 28 = very round. */
   cornerRadius: number;
@@ -112,6 +160,8 @@ export interface IntegrationSettings {
   msClientId: string | null;
   /** Remote news feed URL (optional placeholder). */
   newsFeedUrl: string | null;
+  /** Optional CurseForge key; without one the public mirror is used. */
+  curseforgeApiKey: string | null;
 }
 
 export interface LauncherConfig {
@@ -126,6 +176,10 @@ export interface LauncherConfig {
   appearance: AppearanceSettings;
   system: SystemSettings;
   integrations: IntegrationSettings;
+  /** Player-placed widgets on the Play screen. */
+  playWidgets: PlayWidget[];
+  /** Their colours, font and size. */
+  playWidgetStyle: PlayWidgetStyle;
 }
 
 export interface Account {
@@ -202,6 +256,40 @@ export interface SystemInfo {
   installedVersions: InstalledVersion[];
 }
 
+/** Newest GitHub release of the launcher or the mod. */
+export interface ReleaseInfo {
+  latest: string;
+  url: string;
+  notes: string;
+  hasUpdate: boolean;
+  /** Missing when the release has no build for this platform. */
+  download: UpdateDownload | null;
+}
+
+export interface UpdateDownload {
+  url: string;
+  sha256: string;
+  size: number;
+  kind: string;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number;
+}
+
+export interface UpdateInstallOutcome {
+  version: string;
+  action: "restart" | "installer" | "package" | "manual" | "jar" | "none";
+  path: string;
+  message: string;
+}
+
+export interface UpdateCheck {
+  launcher: ReleaseInfo;
+  modRelease: ReleaseInfo;
+}
+
 export interface LaunchResult {
   version: string;
   java: string;
@@ -262,6 +350,38 @@ export interface ContentEntry {
   iconUrl: string | null;
   versionNumber: string | null;
   size: number;
+  /** `false` while the file is parked with the `.disabled` suffix. */
+  enabled: boolean;
+}
+
+/** One downloadable version of an installed Modrinth project. */
+export interface ModVersionOption {
+  id: string;
+  versionNumber: string;
+  name: string;
+  gameVersions: string[];
+  loaders: string[];
+  publishedAt: string;
+  filename: string;
+  size: number;
+}
+
+/** One downloadable file of an installed CurseForge project. */
+export interface CurseForgeFile {
+  id: number;
+  displayName: string;
+  fileName: string;
+  downloadUrl: string | null;
+  gameVersions: string[];
+  releaseType: number;
+  fileDate: string;
+  fileLength: number;
+}
+
+/** A Fabric loader version from meta.fabricmc.net. */
+export interface FabricLoaderVersion {
+  version: string;
+  stable: boolean;
 }
 
 export interface InstalledPack {
@@ -325,4 +445,11 @@ export interface InstallProgress {
   total: number;
 }
 
-export type PageId = "play" | "friends" | "instances" | "news" | "skins" | "settings";
+export type PageId =
+  | "play"
+  | "friends"
+  | "instances"
+  | "workshop"
+  | "news"
+  | "skins"
+  | "settings";

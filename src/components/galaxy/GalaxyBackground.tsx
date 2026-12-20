@@ -361,7 +361,7 @@ export function GalaxyBackground({
 
     const loop = (now: number) => {
       raf = window.requestAnimationFrame(loop);
-      if (document.hidden) return;
+      if (document.hidden || !document.hasFocus()) return;
       mouse.x += (target.x - mouse.x) * 0.04;
       mouse.y += (target.y - mouse.y) * 0.04;
       draw(now);

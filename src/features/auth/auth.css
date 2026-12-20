@@ -148,6 +148,19 @@
   flex: 1;
 }
 
+.auth-step__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.auth-step__hint {
+  margin-top: 7px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--muted-dim);
+}
+
 .device-code {
   display: flex;
   align-items: center;
